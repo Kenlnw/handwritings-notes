@@ -1,0 +1,299 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+enum PaperBg: String, CaseIterable, Codable, Hashable {
+    case warm = "#FAF9F6"
+    case white = "#FFFFFF"
+    case charcoal = "#1C1C1E"
+    case midnight = "#0F172A"
+
+    var label: String {
+        switch self {
+        case .warm: return "Warm"
+        case .white: return "White"
+        case .charcoal: return "Charcoal"
+        case .midnight: return "Midnight"
+        }
+    }
+
+    var isDark: Bool {
+        self == .charcoal || self == .midnight
+    }
+
+    var uiColor: UIColor {
+        UIColor(hex: rawValue)
+    }
+
+    var swiftUIColor: Color {
+        Color(uiColor: uiColor)
+    }
+
+    var defaultInkHex: String {
+        isDark ? "#F8FAFC" : "#1E293B"
+    }
+
+    var paletteHexes: [String] {
+        if isDark {
+            return ["#F8FAFC", "#60A5FA", "#F87171", "#4ADE80", "#C084FC", "#FBBF24"]
+        }
+        return ["#1E293B", "#2563EB", "#DC2626", "#16A34A", "#9333EA", "#D97706"]
+    }
+}
+
+enum GuideType: String, CaseIterable, Codable, Hashable {
+    case dots
+    case grid
+    case ruled
+    case none
+
+    var label: String {
+        switch self {
+        case .dots: return "Dots"
+        case .grid: return "Grid"
+        case .ruled: return "Ruled"
+        case .none: return "Blank"
+        }
+    }
+}
+
+enum ToolType: String, CaseIterable, Identifiable {
+    case pen
+    case highlighter
+    case eraser
+    case lasso
+    case line
+    case arrow
+    case rect
+    case ellipse
+    case text
+    case pan
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .pen: return "Pen"
+        case .highlighter: return "Highlight"
+        case .eraser: return "Eraser"
+        case .lasso: return "Lasso"
+        case .line: return "Line"
+        case .arrow: return "Arrow"
+        case .rect: return "Rect"
+        case .ellipse: return "Ellipse"
+        case .text: return "Text"
+        case .pan: return "Pan"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .pen: return "pencil.tip"
+        case .highlighter: return "highlighter"
+        case .eraser: return "eraser"
+        case .lasso: return "lasso"
+        case .line: return "line.diagonal"
+        case .arrow: return "arrow.up.right"
+        case .rect: return "rectangle"
+        case .ellipse: return "circle"
+        case .text: return "textformat"
+        case .pan: return "hand.raised"
+        }
+    }
+
+    var shapeKind: ShapeKind? {
+        switch self {
+        case .line: return .line
+        case .arrow: return .arrow
+        case .rect: return .rect
+        case .ellipse: return .ellipse
+        default: return nil
+        }
+    }
+}
+
+enum ShapeKind: String, Codable, Hashable {
+    case line
+    case arrow
+    case rect
+    case ellipse
+}
+
+struct StrokeElement: Identifiable, Hashable {
+    let id: String
+    var isHighlighter: Bool
+    var colorHex: String
+    var width: CGFloat
+    var opacity: CGFloat
+    var points: [CGPoint]
+    var rawPathD: String?
+    var bounds: CGRect
+}
+
+struct ShapeElement: Identifiable, Hashable {
+    let id: String
+    var shape: ShapeKind
+    var colorHex: String
+    var strokeWidth: CGFloat
+    var fillHex: String
+    var start: CGPoint
+    var end: CGPoint
+    var bounds: CGRect
+}
+
+struct TextElement: Identifiable, Hashable {
+    let id: String
+    var text: String
+    var origin: CGPoint
+    var fontSize: CGFloat
+    var colorHex: String
+    var bounds: CGRect
+}
+
+enum CanvasElement: Identifiable, Hashable {
+    case stroke(StrokeElement)
+    case shape(ShapeElement)
+    case text(TextElement)
+
+    var id: String {
+        switch self {
+        case .stroke(let s): return s.id
+        case .shape(let s): return s.id
+        case .text(let t): return t.id
+        }
+    }
+
+    var bounds: CGRect {
+        switch self {
+        case .stroke(let s): return s.bounds
+        case .shape(let s): return s.bounds
+        case .text(let t): return t.bounds
+        }
+    }
+
+    func recolored(_ hex: String) -> CanvasElement {
+        switch self {
+        case .stroke(var s):
+            s.colorHex = hex
+            return .stroke(s)
+        case .shape(var s):
+            s.colorHex = hex
+            return .shape(s)
+        case .text(var t):
+            t.colorHex = hex
+            return .text(t)
+        }
+    }
+
+    func translated(dx: CGFloat, dy: CGFloat) -> CanvasElement {
+        switch self {
+        case .stroke(var s):
+            s.points = s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            s.bounds = s.bounds.offsetBy(dx: dx, dy: dy)
+            return .stroke(s)
+        case .shape(var s):
+            s.start = CGPoint(x: s.start.x + dx, y: s.start.y + dy)
+            s.end = CGPoint(x: s.end.x + dx, y: s.end.y + dy)
+            s.bounds = Geometry.computeShapeBounds(s)
+            return .shape(s)
+        case .text(var t):
+            t.origin = CGPoint(x: t.origin.x + dx, y: t.origin.y + dy)
+            t.bounds = Geometry.computeTextBounds(t)
+            return .text(t)
+        }
+    }
+
+    func scaled(origin: CGPoint, sx: CGFloat, sy: CGFloat) -> CanvasElement {
+        switch self {
+        case .stroke(var s):
+            let avgScale = max(0.2, (abs(sx) + abs(sy)) * 0.5)
+            s.width = max(1, s.width * avgScale)
+            s.points = s.points.map {
+                CGPoint(
+                    x: origin.x + ($0.x - origin.x) * sx,
+                    y: origin.y + ($0.y - origin.y) * sy
+                )
+            }
+            s.bounds = Geometry.computeStrokeBounds(s)
+            return .stroke(s)
+        case .shape(var s):
+            s.start = CGPoint(
+                x: origin.x + (s.start.x - origin.x) * sx,
+                y: origin.y + (s.start.y - origin.y) * sy
+            )
+            s.end = CGPoint(
+                x: origin.x + (s.end.x - origin.x) * sx,
+                y: origin.y + (s.end.y - origin.y) * sy
+            )
+            s.bounds = Geometry.computeShapeBounds(s)
+            return .shape(s)
+        case .text(var t):
+            let avgScale = max(0.35, (abs(sx) + abs(sy)) * 0.5)
+            t.origin = CGPoint(
+                x: origin.x + (t.origin.x - origin.x) * sx,
+                y: origin.y + (t.origin.y - origin.y) * sy
+            )
+            t.fontSize = max(10, round(t.fontSize * avgScale))
+            t.bounds = Geometry.computeTextBounds(t)
+            return .text(t)
+        }
+    }
+}
+
+struct CameraState: Equatable {
+    var offset: CGPoint = .zero
+    var zoom: CGFloat = 1.0
+}
+
+struct NoteDocument: Equatable {
+    var elements: [CanvasElement]
+    var bgColor: PaperBg
+    var guide: GuideType
+
+    static let empty = NoteDocument(elements: [], bgColor: .warm, guide: .dots)
+}
+
+extension UIColor {
+    convenience init(hex: String) {
+        let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
+        var int: UInt64 = 0
+        Scanner(string: cleaned).scanHexInt64(&int)
+        let r, g, b, a: UInt64
+        switch cleaned.count {
+        case 3:
+            (a, r, g, b) = (255, (int >> 8) * 17, (int >> 4 & 0xF) * 17, (int & 0xF) * 17)
+        case 6:
+            (a, r, g, b) = (255, int >> 16, int >> 8 & 0xFF, int & 0xFF)
+        case 8:
+            (a, r, g, b) = (int >> 24, int >> 16 & 0xFF, int >> 8 & 0xFF, int & 0xFF)
+        default:
+            (a, r, g, b) = (255, 30, 41, 59)
+        }
+        self.init(
+            red: CGFloat(r) / 255.0,
+            green: CGFloat(g) / 255.0,
+            blue: CGFloat(b) / 255.0,
+            alpha: CGFloat(a) / 255.0
+        )
+    }
+
+    var hexString: String {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(
+            format: "#%02X%02X%02X",
+            Int(round(r * 255)),
+            Int(round(g * 255)),
+            Int(round(b * 255))
+        )
+    }
+}
+
+extension Color {
+    init(hex: String) {
+        self.init(uiColor: UIColor(hex: hex))
+    }
+}

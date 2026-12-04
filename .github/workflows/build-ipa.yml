@@ -1,0 +1,46 @@
+name: Build iPad IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild \
+            -project InkSVG.xcodeproj \
+            -scheme InkSVG \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package InkSVG.ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/InkSVG.app Payload/InkSVG.app
+          zip -qry InkSVG.ipa Payload
+          ls -lh InkSVG.ipa
+
+      - name: Upload InkSVG.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: InkSVG-iPad-IPA
+          path: InkSVG.ipa
+          retention-days: 30

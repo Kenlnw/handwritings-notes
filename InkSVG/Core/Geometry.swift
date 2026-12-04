@@ -1,0 +1,361 @@
+import CoreGraphics
+import Foundation
+
+enum Geometry {
+    private static func fmt(_ n: CGFloat) -> String {
+        let rounded = (n * 100).rounded() / 100
+        if rounded == rounded.rounded() {
+            return String(Int(rounded))
+        }
+        return String(format: "%.2f", Double(rounded))
+    }
+
+    static func midPoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
+        CGPoint(x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5)
+    }
+
+    /// Builds a smooth midpoint quadratic Bezier CGPath for silky finger & Apple Pencil strokes.
+    static func buildSmoothCGPath(points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        if points.count == 1 {
+            path.move(to: first)
+            path.addLine(to: CGPoint(x: first.x + 0.1, y: first.y + 0.1))
+            return path
+        }
+
+        path.move(to: first)
+        if points.count == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+
+        for i in 1..<(points.count - 1) {
+            let mid = midPoint(points[i], points[i + 1])
+            path.addQuadCurve(to: mid, control: points[i])
+        }
+        if let last = points.last {
+            path.addLine(to: last)
+        }
+        return path
+    }
+
+    /// Builds matching smooth midpoint quadratic Bezier SVG path `d` string.
+    static func buildSmoothSVGPathD(points: [CGPoint]) -> String {
+        guard let first = points.first else { return "" }
+        if points.count == 1 {
+            return "M \(fmt(first.x)) \(fmt(first.y)) L \(fmt(first.x + 0.1)) \(fmt(first.y + 0.1))"
+        }
+
+        var parts = ["M \(fmt(first.x)) \(fmt(first.y))"]
+        if points.count == 2 {
+            parts.append("L \(fmt(points[1].x)) \(fmt(points[1].y))")
+            return parts.joined(separator: " ")
+        }
+
+        for i in 1..<(points.count - 1) {
+            let ctrl = points[i]
+            let mid = midPoint(ctrl, points[i + 1])
+            parts.append("Q \(fmt(ctrl.x)) \(fmt(ctrl.y)) \(fmt(mid.x)) \(fmt(mid.y))")
+        }
+        if let last = points.last {
+            parts.append("L \(fmt(last.x)) \(fmt(last.y))")
+        }
+        return parts.joined(separator: " ")
+    }
+
+    /// Computes explicit arrowhead path (CGPath + SVG `d`) without SVG `<marker>`.
+    static func buildArrowHeadPath(from start: CGPoint, to end: CGPoint, strokeWidth: CGFloat) -> (CGPath, String) {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = hypot(dx, dy)
+        let path = CGMutablePath()
+        guard len >= 1 else { return (path, "") }
+
+        let headLen = max(12.0, strokeWidth * 4.2)
+        let angle = atan2(dy, dx)
+        let spread = CGFloat.pi / 6.5
+
+        let left = CGPoint(
+            x: end.x - headLen * cos(angle - spread),
+            y: end.y - headLen * sin(angle - spread)
+        )
+        let right = CGPoint(
+            x: end.x - headLen * cos(angle + spread),
+            y: end.y - headLen * sin(angle + spread)
+        )
+
+        path.move(to: left)
+        path.addLine(to: end)
+        path.addLine(to: right)
+
+        let d = "M \(fmt(left.x)) \(fmt(left.y)) L \(fmt(end.x)) \(fmt(end.y)) L \(fmt(right.x)) \(fmt(right.y))"
+        return (path, d)
+    }
+
+    static func computeStrokeBounds(_ s: StrokeElement) -> CGRect {
+        guard !s.points.isEmpty else { return s.bounds }
+        var minX = CGFloat.infinity
+        var minY = CGFloat.infinity
+        var maxX = -CGFloat.infinity
+        var maxY = -CGFloat.infinity
+        for p in s.points {
+            if p.x < minX { minX = p.x }
+            if p.y < minY { minY = p.y }
+            if p.x > maxX { maxX = p.x }
+            if p.y > maxY { maxY = p.y }
+        }
+        let pad = s.width * 0.75
+        return CGRect(x: minX - pad, y: minY - pad, width: (maxX - minX) + pad * 2, height: (maxY - minY) + pad * 2)
+    }
+
+    static func computeShapeBounds(_ s: ShapeElement) -> CGRect {
+        let pad = s.shape == .arrow ? max(12, s.strokeWidth * 3) : s.strokeWidth
+        let minX = min(s.start.x, s.end.x) - pad
+        let minY = min(s.start.y, s.end.y) - pad
+        let maxX = max(s.start.x, s.end.x) + pad
+        let maxY = max(s.start.y, s.end.y) + pad
+        return CGRect(x: minX, y: minY, width: max(1, maxX - minX), height: max(1, maxY - minY))
+    }
+
+    static func computeTextBounds(_ t: TextElement) -> CGRect {
+        let lines = (t.text.isEmpty ? " " : t.text).components(separatedBy: "\n")
+        let lineHeight = t.fontSize * 1.3
+        let maxChars = max(1, lines.map { $0.count }.max() ?? 1)
+        let estW = CGFloat(maxChars) * t.fontSize * 0.62
+        let estH = CGFloat(lines.count) * lineHeight
+        return CGRect(x: t.origin.x, y: t.origin.y, width: max(20, estW), height: max(t.fontSize * 1.3, estH))
+    }
+
+    static func mergeBounds(_ elements: [CanvasElement]) -> CGRect? {
+        guard let first = elements.first else { return nil }
+        var union = first.bounds
+        for el in elements.dropFirst() {
+            union = union.union(el.bounds)
+        }
+        return union
+    }
+
+    static func computeFitCamera(elements: [CanvasElement], viewportSize: CGSize, padding: CGFloat = 80) -> CameraState {
+        guard let bbox = mergeBounds(elements), viewportSize.width > 0, viewportSize.height > 0 else {
+            return CameraState(offset: .zero, zoom: 1.0)
+        }
+
+        let contentW = max(1, bbox.width)
+        let contentH = max(1, bbox.height)
+        let availW = max(40, viewportSize.width - padding * 2)
+        let availH = max(40, viewportSize.height - padding * 2)
+
+        let zoom = min(2.0, max(0.1, min(availW / contentW, availH / contentH)))
+        let center = CGPoint(x: bbox.midX, y: bbox.midY)
+        return CameraState(
+            offset: CGPoint(
+                x: viewportSize.width * 0.5 - center.x * zoom,
+                y: viewportSize.height * 0.5 - center.y * zoom
+            ),
+            zoom: zoom
+        )
+    }
+
+    static func distancePointToSegment(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        let lenSq = dx * dx + dy * dy
+        if lenSq == 0 { return hypot(p.x - a.x, p.y - a.y) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    }
+
+    private static func segmentsIntersect(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> Bool {
+        func ccw(_ p1: CGPoint, _ p2: CGPoint, _ p3: CGPoint) -> Bool {
+            (p3.y - p1.y) * (p2.x - p1.x) > (p2.y - p1.y) * (p3.x - p1.x)
+        }
+        return ccw(a, c, d) != ccw(b, c, d) && ccw(a, b, c) != ccw(a, b, d)
+    }
+
+    static func distanceSegmentToSegment(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint) -> CGFloat {
+        if segmentsIntersect(a, b, c, d) { return 0 }
+        return min(
+            distancePointToSegment(a, c, d),
+            distancePointToSegment(b, c, d),
+            distancePointToSegment(c, a, b),
+            distancePointToSegment(d, a, b)
+        )
+    }
+
+    static func hitTestSegment(element: CanvasElement, a: CGPoint, b: CGPoint, radius: CGFloat) -> Bool {
+        let segBox = CGRect(
+            x: min(a.x, b.x) - radius,
+            y: min(a.y, b.y) - radius,
+            width: abs(b.x - a.x) + radius * 2,
+            height: abs(b.y - a.y) + radius * 2
+        )
+        guard element.bounds.intersects(segBox) else { return false }
+
+        switch element {
+        case .stroke(let s):
+            let threshold = radius + s.width * 0.45
+            if s.points.isEmpty { return true }
+            if s.points.count == 1 {
+                return distancePointToSegment(s.points[0], a, b) <= threshold
+            }
+            for i in 0..<(s.points.count - 1) {
+                if distanceSegmentToSegment(a, b, s.points[i], s.points[i + 1]) <= threshold {
+                    return true
+                }
+            }
+            return false
+
+        case .shape(let s):
+            let threshold = radius + s.strokeWidth * 0.5
+            switch s.shape {
+            case .line, .arrow:
+                return distanceSegmentToSegment(a, b, s.start, s.end) <= threshold
+            case .rect:
+                let minX = min(s.start.x, s.end.x)
+                let minY = min(s.start.y, s.end.y)
+                let maxX = max(s.start.x, s.end.x)
+                let maxY = max(s.start.y, s.end.y)
+                let tl = CGPoint(x: minX, y: minY)
+                let tr = CGPoint(x: maxX, y: minY)
+                let br = CGPoint(x: maxX, y: maxY)
+                let bl = CGPoint(x: minX, y: maxY)
+                return distanceSegmentToSegment(a, b, tl, tr) <= threshold
+                    || distanceSegmentToSegment(a, b, tr, br) <= threshold
+                    || distanceSegmentToSegment(a, b, br, bl) <= threshold
+                    || distanceSegmentToSegment(a, b, bl, tl) <= threshold
+            case .ellipse:
+                let cx = (s.start.x + s.end.x) * 0.5
+                let cy = (s.start.y + s.end.y) * 0.5
+                let rx = max(1, abs(s.end.x - s.start.x) * 0.5)
+                let ry = max(1, abs(s.end.y - s.start.y) * 0.5)
+                let steps = 28
+                for i in 0..<steps {
+                    let t1 = (CGFloat(i) / CGFloat(steps)) * .pi * 2
+                    let t2 = (CGFloat(i + 1) / CGFloat(steps)) * .pi * 2
+                    let p1 = CGPoint(x: cx + rx * cos(t1), y: cy + ry * sin(t1))
+                    let p2 = CGPoint(x: cx + rx * cos(t2), y: cy + ry * sin(t2))
+                    if distanceSegmentToSegment(a, b, p1, p2) <= threshold {
+                        return true
+                    }
+                }
+                return false
+            }
+
+        case .text(let t):
+            let mid = midPoint(a, b)
+            return t.bounds.insetBy(dx: -radius, dy: -radius).contains(mid)
+        }
+    }
+
+    static func pointInPolygon(_ p: CGPoint, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var j = polygon.count - 1
+        for i in 0..<polygon.count {
+            let pi = polygon[i]
+            let pj = polygon[j]
+            if (pi.y > p.y) != (pj.y > p.y),
+               p.x < (pj.x - pi.x) * (p.y - pi.y) / (pj.y - pi.y + 1e-9) + pi.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
+
+    static func isElementInLasso(_ el: CanvasElement, polygon: [CGPoint]) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        if case .stroke(let s) = el, !s.points.isEmpty {
+            let step = max(1, s.points.count / 20)
+            var sampled = 0
+            var insideCount = 0
+            var idx = 0
+            while idx < s.points.count {
+                sampled += 1
+                if pointInPolygon(s.points[idx], polygon: polygon) {
+                    insideCount += 1
+                }
+                idx += step
+            }
+            return Double(insideCount) > Double(sampled) * 0.45
+        }
+        let b = el.bounds
+        return pointInPolygon(CGPoint(x: b.midX, y: b.midY), polygon: polygon)
+            || pointInPolygon(CGPoint(x: b.minX, y: b.minY), polygon: polygon)
+            || pointInPolygon(CGPoint(x: b.maxX, y: b.maxY), polygon: polygon)
+    }
+
+    /// Parses basic M / L / Q / C / Z SVG path commands for externally imported SVG `<path>` elements.
+    static func parseBasicSVGPathD(_ d: String) -> CGPath {
+        let path = CGMutablePath()
+        let pattern = #"([MLQCZmlqcz])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return path }
+        let ns = d as NSString
+        let matches = regex.matches(in: d, range: NSRange(location: 0, length: ns.length))
+
+        var tokens: [String] = []
+        tokens.reserveCapacity(matches.count)
+        for m in matches {
+            tokens.append(ns.substring(with: m.range))
+        }
+
+        var i = 0
+        var cmd: Character = "M"
+        var current = CGPoint.zero
+
+        func nextNum() -> CGFloat? {
+            guard i < tokens.count, let val = Double(tokens[i]) else { return nil }
+            i += 1
+            return CGFloat(val)
+        }
+
+        while i < tokens.count {
+            let tok = tokens[i]
+            if tok.count == 1, let ch = tok.first, "MLQCZmlqcz".contains(ch) {
+                cmd = ch
+                i += 1
+                if cmd == "Z" || cmd == "z" {
+                    path.closeSubpath()
+                }
+                continue
+            }
+
+            switch cmd {
+            case "M", "m":
+                guard let x = nextNum(), let y = nextNum() else { i += 1; continue }
+                let pt = cmd == "m" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                path.move(to: pt)
+                current = pt
+                cmd = cmd == "m" ? "l" : "L"
+            case "L", "l":
+                guard let x = nextNum(), let y = nextNum() else { i += 1; continue }
+                let pt = cmd == "l" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                path.addLine(to: pt)
+                current = pt
+            case "Q", "q":
+                guard let cx = nextNum(), let cy = nextNum(), let x = nextNum(), let y = nextNum() else {
+                    i += 1; continue
+                }
+                let ctrl = cmd == "q" ? CGPoint(x: current.x + cx, y: current.y + cy) : CGPoint(x: cx, y: cy)
+                let pt = cmd == "q" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                path.addQuadCurve(to: pt, control: ctrl)
+                current = pt
+            case "C", "c":
+                guard let c1x = nextNum(), let c1y = nextNum(),
+                      let c2x = nextNum(), let c2y = nextNum(),
+                      let x = nextNum(), let y = nextNum() else {
+                    i += 1; continue
+                }
+                let c1 = cmd == "c" ? CGPoint(x: current.x + c1x, y: current.y + c1y) : CGPoint(x: c1x, y: c1y)
+                let c2 = cmd == "c" ? CGPoint(x: current.x + c2x, y: current.y + c2y) : CGPoint(x: c2x, y: c2y)
+                let pt = cmd == "c" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                path.addCurve(to: pt, control1: c1, control2: c2)
+                current = pt
+            default:
+                i += 1
+            }
+        }
+        return path
+    }
+}

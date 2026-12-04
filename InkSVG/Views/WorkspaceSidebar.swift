@@ -300,17 +300,19 @@ private struct TreeNodeRow: View {
 
                 if isExpanded {
                     ForEach(node.children) { child in
-                        TreeNodeRow(
-                            node: child,
-                            depth: depth + 1,
-                            activeURL: activeURL,
-                            expandedFolders: $expandedFolders,
-                            forceExpand: forceExpand,
-                            onSelectNote: onSelectNote,
-                            onNewNoteInFolder: onNewNoteInFolder,
-                            onNewSubfolder: onNewSubfolder,
-                            onRename: onRename,
-                            onDelete: onDelete
+                        AnyView(
+                            TreeNodeRow(
+                                node: child,
+                                depth: depth + 1,
+                                activeURL: activeURL,
+                                expandedFolders: $expandedFolders,
+                                forceExpand: forceExpand,
+                                onSelectNote: onSelectNote,
+                                onNewNoteInFolder: onNewNoteInFolder,
+                                onNewSubfolder: onNewSubfolder,
+                                onRename: onRename,
+                                onDelete: onDelete
+                            )
                         )
                     }
                 }

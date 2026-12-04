@@ -119,7 +119,7 @@ enum ShapeKind: String, Codable, Hashable {
     case ellipse
 }
 
-struct StrokeElement: Identifiable, Hashable {
+struct StrokeElement: Identifiable, Equatable {
     let id: String
     var isHighlighter: Bool
     var colorHex: String
@@ -130,7 +130,7 @@ struct StrokeElement: Identifiable, Hashable {
     var bounds: CGRect
 }
 
-struct ShapeElement: Identifiable, Hashable {
+struct ShapeElement: Identifiable, Equatable {
     let id: String
     var shape: ShapeKind
     var colorHex: String
@@ -141,7 +141,7 @@ struct ShapeElement: Identifiable, Hashable {
     var bounds: CGRect
 }
 
-struct TextElement: Identifiable, Hashable {
+struct TextElement: Identifiable, Equatable {
     let id: String
     var text: String
     var origin: CGPoint
@@ -150,7 +150,7 @@ struct TextElement: Identifiable, Hashable {
     var bounds: CGRect
 }
 
-enum CanvasElement: Identifiable, Hashable {
+enum CanvasElement: Identifiable, Equatable {
     case stroke(StrokeElement)
     case shape(ShapeElement)
     case text(TextElement)

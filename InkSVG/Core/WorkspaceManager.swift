@@ -35,10 +35,6 @@ final class WorkspaceManager: ObservableObject {
         refreshTree()
     }
 
-    deinit {
-        activeSecurityURL?.stopAccessingSecurityScopedResource()
-    }
-
     private func restoreSavedWorkspace() -> Bool {
         guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else {
             return false

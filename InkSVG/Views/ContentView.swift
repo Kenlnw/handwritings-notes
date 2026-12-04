@@ -18,7 +18,7 @@ struct ContentView: View {
     @State private var undoStack: [[CanvasElement]] = []
     @State private var redoStack: [[CanvasElement]] = []
 
-    @State private var saveWorkItem: DispatchWorkItem?
+    @State private var saveTask: Task<Void, Never>?
     @State private var toastMessage: String?
 
     private let maxHistory = 50
@@ -324,19 +324,19 @@ struct ContentView: View {
     }
 
     private func scheduleSave() {
-        saveWorkItem?.cancel()
+        saveTask?.cancel()
         guard let url = activeURL else { return }
         let docSnapshot = document
-        let item = DispatchWorkItem { [weak workspace] in
-            workspace?.writeNote(docSnapshot, to: url)
+        saveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            workspace.writeNote(docSnapshot, to: url)
         }
-        saveWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
     }
 
     private func flushPendingSave() {
-        saveWorkItem?.cancel()
-        saveWorkItem = nil
+        saveTask?.cancel()
+        saveTask = nil
         if let url = activeURL {
             workspace.writeNote(document, to: url)
         }

@@ -1,4 +1,6 @@
+import PhotosUI
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
@@ -21,6 +23,10 @@ struct ContentView: View {
 
     @State private var saveTask: Task<Void, Never>?
     @State private var toastMessage: String?
+
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showImageFilePicker = false
 
     private let maxHistory = 50
 
@@ -154,13 +160,35 @@ struct ContentView: View {
                                 tool: $tool,
                                 colorHex: $colorHex,
                                 strokeSize: $strokeSize,
-                                bgColor: document.bgColor
+                                bgColor: document.bgColor,
+                                onPasteImage: { handlePasteImage(viewport: geo.size) },
+                                onPickPhotoLibrary: { showPhotoPicker = true },
+                                onPickImageFile: { showImageFilePicker = true }
                             )
                             .padding(.horizontal, 12)
                             .padding(.bottom, 14)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
+                }
+            }
+            .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+            .onChange(of: selectedPhotoItem) { _, item in
+                guard let item else { return }
+                let viewport = geo.size
+                Task { @MainActor in
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let uiImage = UIImage(data: data) {
+                        insertImage(uiImage, viewport: viewport)
+                    } else {
+                        showToast("Could not load photo")
+                    }
+                    selectedPhotoItem = nil
+                }
+            }
+            .sheet(isPresented: $showImageFilePicker) {
+                ImageFilePicker { images in
+                    insertImages(images, viewport: geo.size)
                 }
             }
             .onChange(of: isReadMode) { _, reading in
@@ -321,6 +349,13 @@ struct ContentView: View {
                     colorHex: t.colorHex,
                     bounds: t.bounds
                 ))
+            case .image(let img):
+                cloned = .image(ImageElement(
+                    id: newID,
+                    mimeType: img.mimeType,
+                    base64Data: img.base64Data,
+                    frame: img.frame
+                ))
             }
             copies.append(cloned)
             newIDs.insert(newID)
@@ -330,6 +365,66 @@ struct ContentView: View {
             selectedIDs = newIDs
             showToast("Duplicated \(copies.count) item\(copies.count == 1 ? "" : "s")")
         }
+    }
+
+    private func handlePasteImage(viewport: CGSize) {
+        if let pasted = UIPasteboard.general.image {
+            insertImage(pasted, viewport: viewport)
+        } else {
+            showToast("No image in clipboard")
+        }
+    }
+
+    private func insertImage(_ rawImage: UIImage, viewport: CGSize) {
+        insertImages([rawImage], viewport: viewport)
+    }
+
+    private func insertImages(_ rawImages: [UIImage], viewport: CGSize) {
+        let maxWorldW = min(max(220, viewport.width * 0.55), 520) / camera.zoom
+        let maxWorldH = min(max(220, viewport.height * 0.55), 520) / camera.zoom
+        let centerWorld = CGPoint(
+            x: (viewport.width * 0.5 - camera.offset.x) / camera.zoom,
+            y: (viewport.height * 0.5 - camera.offset.y) / camera.zoom
+        )
+
+        var added: [CanvasElement] = []
+        var newIDs = Set<String>()
+        let stepOffset = 24 / camera.zoom
+
+        for (idx, rawImage) in rawImages.enumerated() {
+            guard let processed = ImageProcessor.process(rawImage) else { continue }
+            let pxW = max(1, processed.pixelSize.width)
+            let pxH = max(1, processed.pixelSize.height)
+            let fitScale = min(maxWorldW / pxW, maxWorldH / pxH)
+            let worldW = pxW * fitScale
+            let worldH = pxH * fitScale
+            let offset = CGFloat(idx) * stepOffset
+
+            let frame = CGRect(
+                x: centerWorld.x - worldW * 0.5 + offset,
+                y: centerWorld.y - worldH * 0.5 + offset,
+                width: worldW,
+                height: worldH
+            )
+            let imageEl = ImageElement(
+                id: UUID().uuidString,
+                mimeType: processed.mimeType,
+                base64Data: processed.base64Data,
+                frame: frame
+            )
+            added.append(.image(imageEl))
+            newIDs.insert(imageEl.id)
+        }
+
+        guard !added.isEmpty else {
+            showToast("Could not process image")
+            return
+        }
+
+        commitElements(document.elements + added)
+        tool = .lasso
+        selectedIDs = newIDs
+        showToast(added.count == 1 ? "Inserted image" : "Inserted \(added.count) images")
     }
 
     private func scheduleSave() {

@@ -63,3 +63,44 @@ struct SVGImportPicker: UIViewControllerRepresentable {
         }
     }
 }
+
+struct ImageFilePicker: UIViewControllerRepresentable {
+    let onPickImages: ([UIImage]) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPickImages: onPickImages)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.image])
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPickImages: ([UIImage]) -> Void
+
+        init(onPickImages: @escaping ([UIImage]) -> Void) {
+            self.onPickImages = onPickImages
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            var images: [UIImage] = []
+            for url in urls {
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer {
+                    if accessed { url.stopAccessingSecurityScopedResource() }
+                }
+                if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
+                    images.append(img)
+                }
+            }
+            if !images.isEmpty {
+                onPickImages(images)
+            }
+        }
+    }
+}

@@ -6,6 +6,9 @@ struct FloatingToolbar: View {
     @Binding var colorHex: String
     @Binding var strokeSize: CGFloat
     var bgColor: PaperBg
+    var onPasteImage: () -> Void
+    var onPickPhotoLibrary: () -> Void
+    var onPickImageFile: () -> Void
 
     private let sizePresets: [(label: String, size: CGFloat)] = [
         ("S", 2.5),
@@ -39,6 +42,24 @@ struct FloatingToolbar: View {
                     }
                     .accessibilityLabel(item.label)
                 }
+
+                Menu {
+                    Button(action: onPasteImage) {
+                        Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                    }
+                    Button(action: onPickPhotoLibrary) {
+                        Label("Photo Library…", systemImage: "photo.on.rectangle")
+                    }
+                    Button(action: onPickImageFile) {
+                        Label("Choose from Files…", systemImage: "folder")
+                    }
+                } label: {
+                    Image(systemName: "photo.badge.plus")
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 38, height: 38)
+                        .foregroundStyle(Color.primary)
+                }
+                .accessibilityLabel("Insert Image")
 
                 Divider().frame(height: 24).padding(.horizontal, 2)
 
@@ -88,6 +109,6 @@ struct FloatingToolbar: View {
                 .stroke(Color.primary.opacity(0.10), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.14), radius: 14, y: 5)
-        .frame(maxWidth: 740)
+        .frame(maxWidth: 780)
     }
 }

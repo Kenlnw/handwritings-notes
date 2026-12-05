@@ -70,7 +70,17 @@ enum SVGCodec {
             "  <rect data-role=\"paper\" x=\"\(fmt1(vx))\" y=\"\(fmt1(vy))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" fill=\"\(esc(doc.bgColor.rawValue))\" />"
         ]
 
-        for el in doc.elements {
+        // Always serialize images first so external viewers render them behind ink & annotations
+        let orderedElements: [CanvasElement] =
+            doc.elements.filter {
+                if case .image = $0 { return true }
+                return false
+            } + doc.elements.filter {
+                if case .image = $0 { return false }
+                return true
+            }
+
+        for el in orderedElements {
             switch el {
             case .stroke(let s):
                 let kind = s.isHighlighter ? "highlighter" : "pen"
@@ -145,6 +155,16 @@ enum SVGCodec {
                     }
                 }
                 lines.append("  </text>")
+
+            case .image(let img):
+                let ix = fmt1(img.frame.origin.x)
+                let iy = fmt1(img.frame.origin.y)
+                let iw = fmt1(img.frame.width)
+                let ih = fmt1(img.frame.height)
+                let dataURI = "data:\(img.mimeType);base64,\(img.base64Data)"
+                lines.append(
+                    "  <image data-id=\"\(esc(img.id))\" data-kind=\"image\" x=\"\(ix)\" y=\"\(iy)\" width=\"\(iw)\" height=\"\(ih)\" preserveAspectRatio=\"none\" href=\"\(esc(dataURI))\" />"
+                )
             }
         }
 
@@ -348,6 +368,31 @@ enum SVGCodec {
                 )
                 shape.bounds = Geometry.computeShapeBounds(shape)
                 elements.append(.shape(shape))
+                return
+            }
+
+            if tag == "image" {
+                let href = attrs["href"] ?? attrs["xlink:href"] ?? ""
+                if href.hasPrefix("data:"), let commaIdx = href.firstIndex(of: ",") {
+                    let meta = String(href[href.index(href.startIndex, offsetBy: 5)..<commaIdx])
+                    let mime = meta.split(separator: ";").first.map(String.init) ?? "image/jpeg"
+                    let b64 = String(href[href.index(after: commaIdx)...])
+                        .components(separatedBy: .whitespacesAndNewlines)
+                        .joined()
+                    let x = num(attrs["x"])
+                    let y = num(attrs["y"])
+                    let w = num(attrs["width"])
+                    let h = num(attrs["height"])
+                    if !b64.isEmpty, w > 0, h > 0 {
+                        let imgEl = ImageElement(
+                            id: id,
+                            mimeType: mime,
+                            base64Data: b64,
+                            frame: CGRect(x: x, y: y, width: w, height: h)
+                        )
+                        elements.append(.image(imgEl))
+                    }
+                }
                 return
             }
 

@@ -147,16 +147,25 @@ struct TextElement: Identifiable, Equatable {
     var bounds: CGRect
 }
 
+struct ImageElement: Identifiable, Equatable {
+    let id: String
+    var mimeType: String
+    var base64Data: String
+    var frame: CGRect
+}
+
 enum CanvasElement: Identifiable, Equatable {
     case stroke(StrokeElement)
     case shape(ShapeElement)
     case text(TextElement)
+    case image(ImageElement)
 
     var id: String {
         switch self {
         case .stroke(let s): return s.id
         case .shape(let s): return s.id
         case .text(let t): return t.id
+        case .image(let img): return img.id
         }
     }
 
@@ -165,6 +174,7 @@ enum CanvasElement: Identifiable, Equatable {
         case .stroke(let s): return s.bounds
         case .shape(let s): return s.bounds
         case .text(let t): return t.bounds
+        case .image(let img): return img.frame
         }
     }
 
@@ -179,6 +189,8 @@ enum CanvasElement: Identifiable, Equatable {
         case .text(var t):
             t.colorHex = hex
             return .text(t)
+        case .image:
+            return self
         }
     }
 
@@ -197,6 +209,9 @@ enum CanvasElement: Identifiable, Equatable {
             t.origin = CGPoint(x: t.origin.x + dx, y: t.origin.y + dy)
             t.bounds = Geometry.computeTextBounds(t)
             return .text(t)
+        case .image(var img):
+            img.frame = img.frame.offsetBy(dx: dx, dy: dy)
+            return .image(img)
         }
     }
 
@@ -233,6 +248,19 @@ enum CanvasElement: Identifiable, Equatable {
             t.fontSize = max(10, round(t.fontSize * avgScale))
             t.bounds = Geometry.computeTextBounds(t)
             return .text(t)
+        case .image(var img):
+            let uniform = max(0.15, (abs(sx) + abs(sy)) * 0.5)
+            let newOrigin = CGPoint(
+                x: origin.x + (img.frame.origin.x - origin.x) * uniform,
+                y: origin.y + (img.frame.origin.y - origin.y) * uniform
+            )
+            img.frame = CGRect(
+                x: newOrigin.x,
+                y: newOrigin.y,
+                width: max(24, img.frame.width * uniform),
+                height: max(24, img.frame.height * uniform)
+            )
+            return .image(img)
         }
     }
 }

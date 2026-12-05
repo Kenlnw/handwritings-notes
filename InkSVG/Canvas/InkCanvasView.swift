@@ -87,6 +87,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var lassoPoints: [CGPoint] = []
     private var eraserCursor: CGPoint?
     private var pathCache: [String: (key: String, path: CGPath)] = [:]
+    private var imageCache: [String: UIImage] = [:]
 
     // Inline text editor
     private var textView: UITextView?
@@ -155,6 +156,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         if elementsChanged {
             let validIDs = Set(elements.map { $0.id })
             pathCache = pathCache.filter { validIDs.contains($0.key) }
+            imageCache = imageCache.filter { validIDs.contains($0.key) }
         }
         setNeedsDisplay()
     }
@@ -392,7 +394,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         if tool == .eraser {
             let radius = max(10, strokeSize * 3) / camera.zoom
             eraserCursor = worldPt
-            let filtered = elements.filter { !Geometry.hitTestSegment(element: $0, a: worldPt, b: worldPt, radius: radius) }
+            let filtered = elements.filter { el in
+                if case .image = el { return true }
+                return !Geometry.hitTestSegment(element: el, a: worldPt, b: worldPt, radius: radius)
+            }
             let changed = filtered.count != elements.count
             workingElements = filtered
             mode = .erase(touch: primary, lastWorld: worldPt, working: filtered, changed: changed)
@@ -522,7 +527,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let w = screenToWorld(targetTouch.location(in: self))
             let radius = max(10, strokeSize * 3) / camera.zoom
             eraserCursor = w
-            let next = working.filter { !Geometry.hitTestSegment(element: $0, a: lastWorld, b: w, radius: radius) }
+            let next = working.filter { el in
+                if case .image = el { return true }
+                return !Geometry.hitTestSegment(element: el, a: lastWorld, b: w, radius: radius)
+            }
             if next.count != working.count {
                 working = next
                 changed = true
@@ -656,8 +664,17 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 selectedIDs = matched
                 coordinator?.parent.selectedIDs = matched
             } else if let pt = poly.first {
-                let hit = elements.reversed().first {
-                    Geometry.hitTestSegment(element: $0, a: pt, b: pt, radius: 10 / camera.zoom)
+                // Prioritize annotations over background images on single tap
+                let tapRadius = 10 / camera.zoom
+                let hitNonImage = elements.reversed().first { el in
+                    if case .image = el { return false }
+                    return Geometry.hitTestSegment(element: el, a: pt, b: pt, radius: tapRadius)
+                }
+                let hit = hitNonImage ?? elements.reversed().first { el in
+                    if case .image = el {
+                        return Geometry.hitTestSegment(element: el, a: pt, b: pt, radius: tapRadius)
+                    }
+                    return false
                 }
                 let matched: Set<String> = hit.map { [$0.id] } ?? []
                 selectedIDs = matched
@@ -718,7 +735,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         // 2. Infinite guides
         drawGuides(ctx)
 
-        // 3. Elements (viewport culled)
+        // 3. Elements (viewport culled): Pass 1 images behind ink, Pass 2 strokes/shapes/text on top
         let viewWorld = CGRect(
             x: -camera.offset.x / camera.zoom,
             y: -camera.offset.y / camera.zoom,
@@ -728,6 +745,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         let activeList = workingElements ?? elements
         for el in activeList {
+            guard case .image = el else { continue }
+            guard el.bounds.intersects(viewWorld) else { continue }
+            drawElement(ctx, el)
+        }
+        for el in activeList {
+            if case .image = el { continue }
             if el.id == editingTextID { continue }
             guard el.bounds.intersects(viewWorld) else { continue }
             drawElement(ctx, el)
@@ -963,6 +986,22 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 (line as NSString).draw(at: pt, withAttributes: attrs)
             }
             UIGraphicsPopContext()
+
+        case .image(let img):
+            let uiImage: UIImage?
+            if let cached = imageCache[img.id] {
+                uiImage = cached
+            } else if let decoded = ImageProcessor.decode(base64: img.base64Data) {
+                imageCache[img.id] = decoded
+                uiImage = decoded
+            } else {
+                uiImage = nil
+            }
+            if let uiImage {
+                UIGraphicsPushContext(ctx)
+                uiImage.draw(in: img.frame)
+                UIGraphicsPopContext()
+            }
         }
     }
 }

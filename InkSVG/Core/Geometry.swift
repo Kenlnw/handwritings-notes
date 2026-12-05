@@ -346,6 +346,10 @@ enum Geometry {
         case .text(let t):
             let mid = midPoint(a, b)
             return t.bounds.insetBy(dx: -radius, dy: -radius).contains(mid)
+
+        case .image(let img):
+            let mid = midPoint(a, b)
+            return img.frame.insetBy(dx: -radius, dy: -radius).contains(mid)
         }
     }
 
@@ -380,6 +384,15 @@ enum Geometry {
                 idx += step
             }
             return Double(insideCount) > Double(sampled) * 0.45
+        }
+        if case .image(let img) = el {
+            let f = img.frame
+            return pointInPolygon(CGPoint(x: f.midX, y: f.midY), polygon: polygon)
+                || pointInPolygon(CGPoint(x: f.minX, y: f.minY), polygon: polygon)
+                || pointInPolygon(CGPoint(x: f.maxX, y: f.minY), polygon: polygon)
+                || pointInPolygon(CGPoint(x: f.maxX, y: f.maxY), polygon: polygon)
+                || pointInPolygon(CGPoint(x: f.minX, y: f.maxY), polygon: polygon)
+                || f.contains(polygon[0])
         }
         let b = el.bounds
         return pointInPolygon(CGPoint(x: b.midX, y: b.midY), polygon: polygon)

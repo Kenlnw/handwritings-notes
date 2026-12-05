@@ -5,6 +5,9 @@ struct WorkspaceSidebar: View {
     var activeURL: URL?
     var onSelectNote: (URL) -> Void
     var onCreateNote: (URL?) -> Void
+    var onBeforeWorkspaceMutation: () -> Void
+    var onRenameItem: (FileNode, String) -> Void
+    var onDeleteItem: (FileNode) -> Void
     var onClose: () -> Void
 
     @State private var searchText = ""
@@ -16,6 +19,7 @@ struct WorkspaceSidebar: View {
     @State private var newFolderName = ""
     @State private var renameTarget: FileNode?
     @State private var renameDraft = ""
+    @State private var deleteTarget: FileNode?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -52,7 +56,12 @@ struct WorkspaceSidebar: View {
 
                     if workspace.isCustomWorkspace {
                         Button("Default") {
+                            onBeforeWorkspaceMutation()
                             workspace.resetToDefaultWorkspace()
+                            expandedFolders.removeAll()
+                            if let first = workspace.allSVGURLs().first {
+                                onSelectNote(first)
+                            }
                         }
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.bordered)
@@ -144,12 +153,13 @@ struct WorkspaceSidebar: View {
                                         : (item.name as NSString).deletingPathExtension
                                 },
                                 onDuplicate: { item in
+                                    onBeforeWorkspaceMutation()
                                     if let copyURL = workspace.duplicateItem(at: item.url) {
                                         onSelectNote(copyURL)
                                     }
                                 },
                                 onDelete: { item in
-                                    workspace.deleteItem(at: item.url)
+                                    deleteTarget = item
                                 }
                             )
                         }
@@ -166,6 +176,7 @@ struct WorkspaceSidebar: View {
         }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker { url in
+                onBeforeWorkspaceMutation()
                 workspace.selectCustomWorkspace(url)
                 expandedFolders.removeAll()
                 if let first = workspace.allSVGURLs().first {
@@ -201,14 +212,33 @@ struct WorkspaceSidebar: View {
         )) {
             TextField("Name", text: $renameDraft)
             Button("Save") {
-                if let target = renameTarget,
-                   let renamed = workspace.renameItem(at: target.url, newName: renameDraft),
-                   !target.isDirectory {
-                    onSelectNote(renamed)
+                if let target = renameTarget {
+                    onRenameItem(target, renameDraft)
                 }
                 renameTarget = nil
             }
             Button("Cancel", role: .cancel) { renameTarget = nil }
+        }
+        .alert(
+            deleteTarget.map { "Delete \"\($0.name)\"?" } ?? "Delete",
+            isPresented: Binding(
+                get: { deleteTarget != nil },
+                set: { if !$0 { deleteTarget = nil } }
+            )
+        ) {
+            Button("Delete", role: .destructive) {
+                if let target = deleteTarget {
+                    onDeleteItem(target)
+                }
+                deleteTarget = nil
+            }
+            Button("Cancel", role: .cancel) { deleteTarget = nil }
+        } message: {
+            if let target = deleteTarget, target.isDirectory {
+                Text("This folder and all .svg notes inside it will be permanently deleted.")
+            } else {
+                Text("This note will be permanently deleted.")
+            }
         }
     }
 

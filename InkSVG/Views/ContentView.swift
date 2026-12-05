@@ -48,6 +48,15 @@ struct ContentView: View {
                                 openNote(at: created, viewport: geo.size)
                             }
                         },
+                        onBeforeWorkspaceMutation: {
+                            flushPendingSave()
+                        },
+                        onRenameItem: { item, newName in
+                            handleSidebarRename(item, newName: newName, viewport: geo.size)
+                        },
+                        onDeleteItem: { item in
+                            handleSidebarDelete(item, viewport: geo.size)
+                        },
                         onClose: {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 sidebarOpen = false
@@ -479,6 +488,67 @@ struct ContentView: View {
             }
         } else {
             workspace.waitForPendingSaves()
+        }
+    }
+
+    private func isURL(_ candidate: URL?, affectedBy target: URL, isDirectory: Bool) -> Bool {
+        guard let candidate else { return false }
+        let candPath = candidate.standardizedFileURL.path
+        let targetPath = target.standardizedFileURL.path
+        if candPath == targetPath { return true }
+        if isDirectory {
+            let prefix = targetPath.hasSuffix("/") ? targetPath : targetPath + "/"
+            return candPath.hasPrefix(prefix)
+        }
+        return false
+    }
+
+    private func handleSidebarRename(_ item: FileNode, newName: String, viewport: CGSize) {
+        flushPendingSave()
+        let oldActive = activeURL
+        let affected = isURL(oldActive, affectedBy: item.url, isDirectory: item.isDirectory)
+        guard let renamed = workspace.renameItem(at: item.url, newName: newName) else {
+            showToast(item.isDirectory ? "Could not rename folder" : "Could not rename note")
+            return
+        }
+
+        if affected, let oldActive {
+            if item.isDirectory {
+                let oldBase = item.url.standardizedFileURL.path
+                let rel = String(oldActive.standardizedFileURL.path.dropFirst(oldBase.count))
+                let trimmedRel = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
+                activeURL = trimmedRel.isEmpty ? renamed : renamed.appendingPathComponent(trimmedRel)
+            } else {
+                activeURL = renamed
+            }
+            showToast("Renamed to \(renamed.lastPathComponent)")
+        } else if !item.isDirectory {
+            openNote(at: renamed, viewport: viewport)
+        }
+    }
+
+    private func handleSidebarDelete(_ item: FileNode, viewport: CGSize) {
+        let affected = isURL(activeURL, affectedBy: item.url, isDirectory: item.isDirectory)
+        if affected {
+            saveTask?.cancel()
+            saveTask = nil
+            workspace.waitForPendingSaves()
+        }
+        workspace.deleteItem(at: item.url)
+        if affected {
+            if let next = workspace.allSVGURLs().first {
+                openNote(at: next, viewport: viewport)
+            } else if let created = workspace.createNote(in: nil) {
+                openNote(at: created, viewport: viewport)
+            } else {
+                noteLoadGeneration &+= 1
+                activeURL = nil
+                document = .empty
+                elementsVersion &+= 1
+                selectedIDs = []
+                undoStack = []
+                redoStack = []
+            }
         }
     }
 

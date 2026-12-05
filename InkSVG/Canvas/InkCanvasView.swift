@@ -52,27 +52,6 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     }
 }
 
-private final class CallbackDrawView: UIView {
-    var onDraw: ((CGContext, CGRect) -> Void)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isUserInteractionEnabled = false
-        isOpaque = false
-        backgroundColor = .clear
-        contentMode = .redraw
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        onDraw?(ctx, bounds)
-    }
-}
-
 final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDelegate {
     weak var coordinator: InkCanvasRepresentable.Coordinator?
 
@@ -90,7 +69,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private enum Mode {
         case idle
-        case pan(lastScreen: CGPoint)
+        case pan(touch: UITouch, lastScreen: CGPoint)
         case pinch(lastMid: CGPoint, lastDist: CGFloat)
         case drawStroke(touch: UITouch, startedAt: TimeInterval, draft: StrokeElement, lastRaw: CGPoint)
         case drawShape(touch: UITouch, startedAt: TimeInterval, draft: ShapeElement)
@@ -124,14 +103,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var imageLayerBuckets: [String: Int] = [:]
     private var inflightImageDecodes: Set<String> = []
 
-    // Overscanned GPU-transformed ink + periodic GPU-transformed guides
+    // Overscanned GPU-transformed ink & guides bitmap layers
     private var lastLayoutSize: CGSize = .zero
     private var inkOrigin: CGPoint = .zero
+    private var inkOverscanSize: CGSize = .zero
     private var inkRenderedCamera = CameraState()
+    private var inkBitmapContext: CGContext?
+    private var inkBitmapPixelSize: (width: Int, height: Int) = (0, 0)
     private var hiddenInkIDs: Set<String> = []
-    private var guidesRenderedZoom: CGFloat = 1.0
-    private var guidesTileSize: CGFloat = 32.0
+    private var pendingLocalCommitCount: Int = 0
+
+    private var guidesOrigin: CGPoint = .zero
+    private var guidesOverscanSize: CGSize = .zero
     private var guidesRenderedCamera = CameraState()
+    private var guidesBitmapContext: CGContext?
+    private var guidesBitmapPixelSize: (width: Int, height: Int) = (0, 0)
 
     // Live stroke incremental path cache
     private var liveStrokePrefixPath: CGMutablePath?
@@ -143,10 +129,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var selectedNonImageBaseBounds: CGRect?
 
     // GPU-composited layer stack (bottom -> top):
-    // paper bg -> guidesView -> imageContainerLayer -> inkView -> selectionPreviewLayer -> liveStrokeLayer -> overlays
-    private let guidesView = CallbackDrawView()
+    // paper bg -> guidesLayer -> imageContainerLayer -> inkLayer -> selectionPreviewLayer -> liveStrokeLayer -> overlays
+    private let guidesLayer = CALayer()
     private let imageContainerLayer = CALayer()
-    private let inkView = CallbackDrawView()
+    private let inkLayer = CALayer()
     private let selectionPreviewLayer = CALayer()
     private let liveStrokeLayer = CAShapeLayer()
     private let lassoOverlayLayer = CAShapeLayer()
@@ -177,23 +163,19 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         clipsToBounds = true
         backgroundColor = bgColor.uiColor
 
-        guidesView.layer.anchorPoint = .zero
-        guidesView.layer.position = .zero
-        guidesView.onDraw = { [weak self] ctx, _ in
-            self?.drawGuidesLayer(ctx)
-        }
-        addSubview(guidesView)
+        guidesLayer.anchorPoint = .zero
+        guidesLayer.position = .zero
+        guidesLayer.contentsGravity = .resize
+        layer.addSublayer(guidesLayer)
 
         imageContainerLayer.anchorPoint = .zero
         imageContainerLayer.position = .zero
         layer.addSublayer(imageContainerLayer)
 
-        inkView.layer.anchorPoint = .zero
-        inkView.layer.position = .zero
-        inkView.onDraw = { [weak self] ctx, _ in
-            self?.drawInkLayer(ctx)
-        }
-        addSubview(inkView)
+        inkLayer.anchorPoint = .zero
+        inkLayer.position = .zero
+        inkLayer.contentsGravity = .resize
+        layer.addSublayer(inkLayer)
 
         selectionPreviewLayer.anchorPoint = .zero
         selectionPreviewLayer.position = .zero
@@ -239,20 +221,20 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         super.layoutSubviews()
         guard bounds.width > 0, bounds.height > 0 else { return }
 
-        let scale = max(1.0, window?.screen.scale ?? traitCollection.displayScale)
+        let scale = currentScreenScale()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        liveStrokeLayer.contentsScale = scale
         lassoOverlayLayer.contentsScale = scale
         selectionBoxLayer.contentsScale = scale
         selectionHandlesLayer.contentsScale = scale
         eraserCursorLayer.contentsScale = scale
         CATransaction.commit()
+        updateLiveStrokeContentsScale()
 
         guard bounds.size != lastLayoutSize else { return }
         lastLayoutSize = bounds.size
-        rerenderGuidesView()
-        rerenderInkView()
+        rerenderGuidesLayer()
+        rerenderInkLayer()
         updateVisibleImageLayers()
         updateSelectionOverlay()
     }
@@ -275,7 +257,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         isReadMode: Bool,
         selectedIDs: Set<String>
     ) {
-        let elementsChanged = self.elementsVersion != elementsVersion
+        let previousElementsVersion = self.elementsVersion
+        let elementsChanged = previousElementsVersion != elementsVersion
         let bgChanged = self.bgColor != bgColor
         let guideChanged = self.guide != guide
         let selectionChanged = self.selectedIDs != selectedIDs
@@ -307,12 +290,23 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             backgroundColor = bgColor.uiColor
         }
         if cameraChanged {
-            applyCameraTransformToGPULayers()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let t = CGAffineTransform(translationX: camera.offset.x, y: camera.offset.y)
+                .scaledBy(x: camera.zoom, y: camera.zoom)
+            imageContainerLayer.setAffineTransform(t)
+            liveStrokeLayer.setAffineTransform(t)
+            CATransaction.commit()
+            updateLiveStrokeContentsScale()
         }
         if bgChanged || guideChanged || cameraChanged {
-            rerenderGuidesView()
+            rerenderGuidesLayer()
         }
         if elementsChanged {
+            let isLocalEcho = pendingLocalCommitCount > 0
+                && elementsVersion == previousElementsVersion &+ pendingLocalCommitCount
+            pendingLocalCommitCount = 0
+
             let validIDs = Set(elements.map { $0.id })
             pathCache = pathCache.filter { validIDs.contains($0.key) }
             imageElements = elements.compactMap { el in
@@ -320,11 +314,13 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 return nil
             }
             updateVisibleImageLayers()
-            rerenderInkView()
+            if !isLocalEcho || bgChanged || cameraChanged {
+                rerenderInkLayer()
+            }
             updateSelectionOverlay()
         } else if bgChanged || selectionChanged || cameraChanged {
             if bgChanged || cameraChanged {
-                rerenderInkView()
+                rerenderInkLayer()
             }
             if cameraChanged {
                 updateVisibleImageLayers()
@@ -346,6 +342,39 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         min(4.0, max(0.1, z))
     }
 
+    private func currentScreenScale() -> CGFloat {
+        max(1.0, window?.screen.scale ?? traitCollection.displayScale)
+    }
+
+    private func updateLiveStrokeContentsScale() {
+        let targetScale = min(6.0, currentScreenScale() * max(1.0, camera.zoom))
+        if abs(liveStrokeLayer.contentsScale - targetScale) > 0.05 {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            liveStrokeLayer.contentsScale = targetScale
+            CATransaction.commit()
+        }
+    }
+
+    private func makeBitmapContext(size: CGSize, scale: CGFloat) -> (CGContext, Int, Int)? {
+        let pixelW = max(1, Int(ceil(size.width * scale)))
+        let pixelH = max(1, Int(ceil(size.height * scale)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelW,
+            height: pixelH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else { return nil }
+        ctx.translateBy(x: 0, y: CGFloat(pixelH))
+        ctx.scaleBy(x: scale, y: -scale)
+        return (ctx, pixelW, pixelH)
+    }
+
     private func applyCameraTransformToGPULayers() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -355,7 +384,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         liveStrokeLayer.setAffineTransform(t)
         CATransaction.commit()
         applyInkCameraTransform(allowOverscanRerender: true)
-        applyGuidesTransform()
+        applyGuidesTransform(allowOverscanRerender: true)
     }
 
     private func positiveMod(_ a: CGFloat, _ m: CGFloat) -> CGFloat {
@@ -364,107 +393,269 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         return r < 0 ? r + m : r
     }
 
-    private func rerenderGuidesView() {
+    private func rerenderGuidesLayer() {
         guard bounds.width > 0, bounds.height > 0 else { return }
         if guide == .none {
+            guidesOverscanSize = .zero
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            guidesView.isHidden = true
+            guidesLayer.isHidden = true
+            guidesLayer.contents = nil
             CATransaction.commit()
             return
         }
+
+        let padX = ceil(bounds.width * 0.20)
+        let padY = ceil(bounds.height * 0.20)
+        let origin = CGPoint(x: -padX, y: -padY)
+        let overscanSize = CGSize(width: bounds.width + padX * 2, height: bounds.height + padY * 2)
+        let scale = currentScreenScale()
+        let pixelW = max(1, Int(ceil(overscanSize.width * scale)))
+        let pixelH = max(1, Int(ceil(overscanSize.height * scale)))
+
+        if guidesBitmapContext == nil || guidesBitmapPixelSize != (pixelW, pixelH) {
+            if let created = makeBitmapContext(size: overscanSize, scale: scale) {
+                guidesBitmapContext = created.0
+                guidesBitmapPixelSize = (created.1, created.2)
+            } else {
+                guidesBitmapContext = nil
+                guidesBitmapPixelSize = (0, 0)
+            }
+        }
+
+        guard let ctx = guidesBitmapContext else { return }
+        ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(pixelW) / scale, height: CGFloat(pixelH) / scale))
 
         var step: CGFloat = (guide == .ruled) ? 40 : 32
         while step * camera.zoom < 14 {
             step *= 2
         }
         let tileSize = step * camera.zoom
+        let startX = positiveMod(camera.offset.x - origin.x, tileSize)
+        let startY = positiveMod(camera.offset.y - origin.y, tileSize)
+        let maxX = overscanSize.width
+        let maxY = overscanSize.height
 
-        guidesRenderedZoom = camera.zoom
-        guidesTileSize = tileSize
+        let guideColor = bgColor.isDark
+            ? UIColor(white: 1.0, alpha: 0.11).cgColor
+            : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 0.11).cgColor
+
+        ctx.saveGState()
+        ctx.setFillColor(guideColor)
+        ctx.setStrokeColor(guideColor)
+        ctx.setLineWidth(1.0)
+
+        switch guide {
+        case .dots:
+            let r = max(1.1, 1.3 * camera.zoom)
+            if r <= 1.6 {
+                var rects: [CGRect] = []
+                let cols = Int(ceil(maxX / tileSize)) + 1
+                let rows = Int(ceil(maxY / tileSize)) + 1
+                rects.reserveCapacity(cols * rows)
+                var x = startX
+                while x <= maxX {
+                    var y = startY
+                    while y <= maxY {
+                        rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                        y += tileSize
+                    }
+                    x += tileSize
+                }
+                if !rects.isEmpty {
+                    ctx.fill(rects)
+                }
+            } else {
+                let dotsPath = CGMutablePath()
+                var x = startX
+                while x <= maxX {
+                    var y = startY
+                    while y <= maxY {
+                        dotsPath.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                        y += tileSize
+                    }
+                    x += tileSize
+                }
+                ctx.addPath(dotsPath)
+                ctx.fillPath()
+            }
+
+        case .grid:
+            ctx.beginPath()
+            var x = startX
+            while x <= maxX {
+                ctx.move(to: CGPoint(x: x, y: 0))
+                ctx.addLine(to: CGPoint(x: x, y: maxY))
+                x += tileSize
+            }
+            var y = startY
+            while y <= maxY {
+                ctx.move(to: CGPoint(x: 0, y: y))
+                ctx.addLine(to: CGPoint(x: maxX, y: y))
+                y += tileSize
+            }
+            ctx.strokePath()
+
+        case .ruled:
+            ctx.beginPath()
+            var y = startY
+            while y <= maxY {
+                ctx.move(to: CGPoint(x: 0, y: y))
+                ctx.addLine(to: CGPoint(x: maxX, y: y))
+                y += tileSize
+            }
+            ctx.strokePath()
+
+        case .none:
+            break
+        }
+
+        ctx.restoreGState()
+
+        let snapshot = ctx.makeImage()
+        guidesOrigin = origin
+        guidesOverscanSize = overscanSize
         guidesRenderedCamera = camera
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        guidesView.isHidden = false
-        guidesView.layer.setAffineTransform(.identity)
-        guidesView.layer.bounds = CGRect(
-            x: 0,
-            y: 0,
-            width: bounds.width + tileSize * 2,
-            height: bounds.height + tileSize * 2
-        )
-        guidesView.layer.position = .zero
+        guidesLayer.isHidden = false
+        guidesLayer.contentsScale = scale
+        guidesLayer.contents = snapshot
+        guidesLayer.setAffineTransform(.identity)
+        guidesLayer.bounds = CGRect(origin: .zero, size: overscanSize)
+        guidesLayer.position = origin
         CATransaction.commit()
-
-        applyGuidesTransform()
-        guidesView.setNeedsDisplay()
     }
 
-    private func applyGuidesTransform() {
-        guard guide != .none, guidesTileSize > 0, bounds.width > 0, bounds.height > 0 else { return }
+    private func applyGuidesTransform(allowOverscanRerender: Bool) {
+        guard guide != .none, bounds.width > 0, bounds.height > 0,
+              guidesOverscanSize.width > 0, guidesOverscanSize.height > 0 else { return }
 
-        if abs(camera.zoom - guidesRenderedZoom) < 0.0001 {
-            let modX = positiveMod(camera.offset.x, guidesTileSize)
-            let modY = positiveMod(camera.offset.y, guidesTileSize)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            guidesView.layer.setAffineTransform(
-                CGAffineTransform(translationX: modX - guidesTileSize, y: modY - guidesTileSize)
-            )
-            CATransaction.commit()
-            return
-        }
-
-        let scale = camera.zoom / guidesRenderedZoom
-        let baseModX = positiveMod(guidesRenderedCamera.offset.x, guidesTileSize) - guidesTileSize
-        let baseModY = positiveMod(guidesRenderedCamera.offset.y, guidesTileSize) - guidesTileSize
-        let tx = camera.offset.x - (guidesRenderedCamera.offset.x - baseModX) * scale
-        let ty = camera.offset.y - (guidesRenderedCamera.offset.y - baseModY) * scale
-        let covered = CGRect(
-            x: tx,
-            y: ty,
-            width: guidesView.bounds.width * scale,
-            height: guidesView.bounds.height * scale
+        let scale = camera.zoom / guidesRenderedCamera.zoom
+        let tx = camera.offset.x - guidesOrigin.x - (guidesRenderedCamera.offset.x - guidesOrigin.x) * scale
+        let ty = camera.offset.y - guidesOrigin.y - (guidesRenderedCamera.offset.y - guidesOrigin.y) * scale
+        let coveredRect = CGRect(
+            x: guidesOrigin.x + tx,
+            y: guidesOrigin.y + ty,
+            width: guidesOverscanSize.width * scale,
+            height: guidesOverscanSize.height * scale
         )
 
-        if scale < 0.65 || scale > 1.5 || !covered.contains(bounds) {
-            rerenderGuidesView()
+        if allowOverscanRerender && (scale > 1.5 || scale < 0.65 || !coveredRect.contains(bounds)) {
+            rerenderGuidesLayer()
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            guidesView.layer.setAffineTransform(
+            guidesLayer.setAffineTransform(
                 CGAffineTransform(translationX: tx, y: ty).scaledBy(x: scale, y: scale)
             )
             CATransaction.commit()
         }
     }
 
-    private func rerenderInkView() {
+    private func rerenderInkLayer(alsoClearLiveStroke: Bool = false) {
         guard bounds.width > 0, bounds.height > 0 else { return }
         let padX = ceil(bounds.width * 0.20)
         let padY = ceil(bounds.height * 0.20)
-        inkOrigin = CGPoint(x: -padX, y: -padY)
+        let origin = CGPoint(x: -padX, y: -padY)
+        let overscanSize = CGSize(width: bounds.width + padX * 2, height: bounds.height + padY * 2)
+        let scale = currentScreenScale()
+        let pixelW = max(1, Int(ceil(overscanSize.width * scale)))
+        let pixelH = max(1, Int(ceil(overscanSize.height * scale)))
+
+        if inkBitmapContext == nil || inkBitmapPixelSize != (pixelW, pixelH) {
+            if let created = makeBitmapContext(size: overscanSize, scale: scale) {
+                inkBitmapContext = created.0
+                inkBitmapPixelSize = (created.1, created.2)
+            } else {
+                inkBitmapContext = nil
+                inkBitmapPixelSize = (0, 0)
+            }
+        }
+
+        guard let ctx = inkBitmapContext else { return }
+        ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(pixelW) / scale, height: CGFloat(pixelH) / scale))
+
+        inkOrigin = origin
+        inkOverscanSize = overscanSize
         inkRenderedCamera = camera
+
+        ctx.saveGState()
+        ctx.translateBy(x: inkRenderedCamera.offset.x - origin.x, y: inkRenderedCamera.offset.y - origin.y)
+        ctx.scaleBy(x: inkRenderedCamera.zoom, y: inkRenderedCamera.zoom)
+
+        let viewWorld = CGRect(
+            x: (origin.x - inkRenderedCamera.offset.x) / inkRenderedCamera.zoom,
+            y: (origin.y - inkRenderedCamera.offset.y) / inkRenderedCamera.zoom,
+            width: overscanSize.width / inkRenderedCamera.zoom,
+            height: overscanSize.height / inkRenderedCamera.zoom
+        ).insetBy(dx: -24, dy: -24)
+
+        let activeList = workingElements ?? elements
+        for el in activeList {
+            if case .image = el { continue }
+            if el.id == editingTextID { continue }
+            if hiddenInkIDs.contains(el.id) { continue }
+            guard el.bounds.intersects(viewWorld) else { continue }
+            drawElement(ctx, el)
+        }
+        ctx.restoreGState()
+
+        let snapshot = ctx.makeImage()
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        inkView.layer.setAffineTransform(.identity)
-        inkView.layer.bounds = CGRect(
-            x: 0,
-            y: 0,
-            width: bounds.width + padX * 2,
-            height: bounds.height + padY * 2
-        )
-        inkView.layer.position = inkOrigin
+        inkLayer.contentsScale = scale
+        inkLayer.contents = snapshot
+        inkLayer.setAffineTransform(.identity)
+        inkLayer.bounds = CGRect(origin: .zero, size: overscanSize)
+        inkLayer.position = origin
+        if alsoClearLiveStroke {
+            liveStrokePrefixPath = nil
+            liveStrokePrefixPointCount = 0
+            liveStrokeLayer.path = nil
+        }
         CATransaction.commit()
+    }
 
-        inkView.setNeedsDisplay()
+    private func stampCommittedElementAndClearLiveStroke(_ el: CanvasElement) {
+        if let ctx = inkBitmapContext,
+           abs(inkRenderedCamera.zoom - camera.zoom) < 0.0001,
+           hiddenInkIDs.isEmpty,
+           inkOverscanSize.width > 0, inkOverscanSize.height > 0 {
+            let renderedWorldRect = CGRect(
+                x: (inkOrigin.x - inkRenderedCamera.offset.x) / inkRenderedCamera.zoom,
+                y: (inkOrigin.y - inkRenderedCamera.offset.y) / inkRenderedCamera.zoom,
+                width: inkOverscanSize.width / inkRenderedCamera.zoom,
+                height: inkOverscanSize.height / inkRenderedCamera.zoom
+            ).insetBy(dx: 4, dy: 4)
+
+            if renderedWorldRect.contains(el.bounds) {
+                ctx.saveGState()
+                ctx.translateBy(x: inkRenderedCamera.offset.x - inkOrigin.x, y: inkRenderedCamera.offset.y - inkOrigin.y)
+                ctx.scaleBy(x: inkRenderedCamera.zoom, y: inkRenderedCamera.zoom)
+                drawElement(ctx, el)
+                ctx.restoreGState()
+
+                let snapshot = ctx.makeImage()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                inkLayer.contents = snapshot
+                liveStrokePrefixPath = nil
+                liveStrokePrefixPointCount = 0
+                liveStrokeLayer.path = nil
+                CATransaction.commit()
+                return
+            }
+        }
+
+        rerenderInkLayer(alsoClearLiveStroke: true)
     }
 
     private func applyInkCameraTransform(allowOverscanRerender: Bool) {
         guard bounds.width > 0, bounds.height > 0,
-              inkView.bounds.width > 0, inkView.bounds.height > 0 else { return }
+              inkOverscanSize.width > 0, inkOverscanSize.height > 0 else { return }
 
         let scale = camera.zoom / inkRenderedCamera.zoom
         let tx = camera.offset.x - inkOrigin.x - (inkRenderedCamera.offset.x - inkOrigin.x) * scale
@@ -472,17 +663,17 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let coveredRect = CGRect(
             x: inkOrigin.x + tx,
             y: inkOrigin.y + ty,
-            width: inkView.bounds.width * scale,
-            height: inkView.bounds.height * scale
+            width: inkOverscanSize.width * scale,
+            height: inkOverscanSize.height * scale
         )
 
         if allowOverscanRerender && (scale > 1.75 || scale < 0.55 || !coveredRect.contains(bounds)) {
-            rerenderInkView()
+            rerenderInkLayer()
             updateVisibleImageLayers()
         } else {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            inkView.layer.setAffineTransform(
+            inkLayer.setAffineTransform(
                 CGAffineTransform(translationX: tx, y: ty).scaledBy(x: scale, y: scale)
             )
             CATransaction.commit()
@@ -842,7 +1033,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         CATransaction.commit()
 
         hiddenInkIDs = selectedIDs
-        rerenderInkView()
+        rerenderInkLayer()
     }
 
     private func clearSelectionPreview() {
@@ -858,7 +1049,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         selectionPreviewLayer.setAffineTransform(.identity)
         CATransaction.commit()
         if hadHidden {
-            rerenderInkView()
+            rerenderInkLayer()
         }
     }
 
@@ -934,7 +1125,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         self.editingTextWorldOrigin = origin
         self.editingTextFontSize = fontSize
         self.editingTextColorHex = colorHex
-        rerenderInkView()
+        rerenderInkLayer()
     }
 
     @objc private func handleTextDoneTap() {
@@ -966,7 +1157,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         if trimmed.isEmpty {
             if let editingID {
                 next.removeAll { $0.id == editingID }
+                self.elements = next
+                pendingLocalCommitCount += 1
+                rerenderInkLayer()
                 coordinator?.parent.onCommitElements(next)
+                return
             }
         } else if let editingID {
             next = next.map { el in
@@ -978,7 +1173,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 t.bounds = Geometry.computeTextBounds(t)
                 return .text(t)
             }
+            self.elements = next
+            pendingLocalCommitCount += 1
+            rerenderInkLayer()
             coordinator?.parent.onCommitElements(next)
+            return
         } else {
             var newText = TextElement(
                 id: UUID().uuidString,
@@ -990,10 +1189,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             )
             newText.bounds = Geometry.computeTextBounds(newText)
             next.append(.text(newText))
+            self.elements = next
+            pendingLocalCommitCount += 1
+            rerenderInkLayer()
             coordinator?.parent.onCommitElements(next)
+            return
         }
         self.elements = next
-        rerenderInkView()
+        rerenderInkLayer()
     }
 
     // MARK: - Touch Handling (240Hz Coalesced Apple Pencil + 2-Finger Pinch/Pan)
@@ -1002,6 +1205,19 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         if textView != nil {
             commitTextEditorIfActive()
             return
+        }
+
+        // Ignore palm / finger touches while actively drawing/erasing/lassoing with Apple Pencil
+        switch mode {
+        case .drawStroke(let activeTouch, _, _, _),
+             .drawShape(let activeTouch, _, _),
+             .erase(let activeTouch, _, _, _),
+             .lassoDraw(let activeTouch, _):
+            if activeTouch.type == .pencil && touches.allSatisfy({ $0.type != .pencil }) {
+                return
+            }
+        default:
+            break
         }
 
         for t in touches {
@@ -1025,7 +1241,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             clearSelectionPreview()
             if hadWorking {
                 updateVisibleImageLayers()
-                rerenderInkView()
+                rerenderInkLayer()
             }
             lassoPoints = []
             eraserCursor = nil
@@ -1044,10 +1260,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
 
         guard let primary = touches.first else { return }
+        guard case .idle = mode else { return }
 
         // Read Mode or native palm rejection: pan/zoom only
         if isReadMode || (pencilOnly && primary.type != .pencil) {
-            mode = .pan(lastScreen: primary.location(in: self))
+            mode = .pan(touch: primary, lastScreen: primary.location(in: self))
             return
         }
 
@@ -1134,7 +1351,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             mode = .erase(touch: primary, lastWorld: worldPt, working: filtered, changed: changed)
             updateEraserOverlay()
             if changed {
-                rerenderInkView()
+                rerenderInkLayer()
             }
             return
         }
@@ -1214,12 +1431,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             applyCameraTransformToGPULayers()
             updateSelectionOverlay()
 
-        case .pan(let lastScreen):
-            guard let t = touches.first else { return }
-            let cur = t.location(in: self)
+        case .pan(let targetTouch, let lastScreen):
+            guard touches.contains(targetTouch) else { return }
+            let cur = targetTouch.location(in: self)
             camera.offset.x += cur.x - lastScreen.x
             camera.offset.y += cur.y - lastScreen.y
-            mode = .pan(lastScreen: cur)
+            mode = .pan(touch: targetTouch, lastScreen: cur)
             applyCameraTransformToGPULayers()
             updateSelectionOverlay()
 
@@ -1279,7 +1496,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             mode = .erase(touch: targetTouch, lastWorld: w, working: working, changed: changed)
             updateEraserOverlay()
             if erasedNow {
-                rerenderInkView()
+                rerenderInkLayer()
             }
 
         case .lassoDraw(let targetTouch, var pts):
@@ -1392,15 +1609,22 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         clearSelectionPreview()
         updateVisibleImageLayers()
         if wasPanOrPinch {
-            if inkRenderedCamera != camera {
-                rerenderInkView()
+            if abs(inkRenderedCamera.zoom - camera.zoom) >= 0.0001 {
+                rerenderInkLayer()
+            } else {
+                applyInkCameraTransform(allowOverscanRerender: true)
             }
-            if guide != .none && abs(camera.zoom - guidesRenderedZoom) >= 0.0001 {
-                rerenderGuidesView()
+            if guide != .none {
+                if abs(guidesRenderedCamera.zoom - camera.zoom) >= 0.0001 {
+                    rerenderGuidesLayer()
+                } else {
+                    applyGuidesTransform(allowOverscanRerender: true)
+                }
             }
+            updateLiveStrokeContentsScale()
             pushCameraToSwiftUI()
         } else if hadWorking {
-            rerenderInkView()
+            rerenderInkLayer()
         }
         updateSelectionOverlay()
     }
@@ -1415,23 +1639,29 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let fingersLeft = activeTouches.keys.filter { $0.type == .direct }.count
             if fingersLeft < 2 {
                 mode = .idle
-                if inkRenderedCamera != camera {
-                    rerenderInkView()
+                if abs(inkRenderedCamera.zoom - camera.zoom) >= 0.0001 {
+                    rerenderInkLayer()
+                } else {
+                    applyInkCameraTransform(allowOverscanRerender: true)
                 }
-                if guide != .none && abs(camera.zoom - guidesRenderedZoom) >= 0.0001 {
-                    rerenderGuidesView()
+                if guide != .none {
+                    if abs(guidesRenderedCamera.zoom - camera.zoom) >= 0.0001 {
+                        rerenderGuidesLayer()
+                    } else {
+                        applyGuidesTransform(allowOverscanRerender: true)
+                    }
                 }
+                updateLiveStrokeContentsScale()
                 updateVisibleImageLayers()
                 updateSelectionOverlay()
                 pushCameraToSwiftUI()
             }
 
-        case .pan:
-            if activeTouches.isEmpty {
+        case .pan(let targetTouch, _):
+            if touches.contains(targetTouch) || activeTouches.isEmpty {
                 mode = .idle
-                if inkRenderedCamera != camera {
-                    rerenderInkView()
-                }
+                applyInkCameraTransform(allowOverscanRerender: true)
+                applyGuidesTransform(allowOverscanRerender: true)
                 updateVisibleImageLayers()
                 updateSelectionOverlay()
                 pushCameraToSwiftUI()
@@ -1441,31 +1671,35 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
             mode = .idle
-            updateLiveStrokeLayer()
             if draft.points.count == 1, let p = draft.points.first {
                 draft.points.append(CGPoint(x: p.x + 0.2, y: p.y + 0.2))
             } else if draft.points.count > 2 {
                 draft.points = Geometry.simplifyRDP(draft.points, epsilon: 0.4)
             }
             draft.bounds = Geometry.computeStrokeBounds(draft)
+            let committed = CanvasElement.stroke(draft)
             var next = elements
-            next.append(.stroke(draft))
+            next.append(committed)
             self.elements = next
+            pendingLocalCommitCount += 1
+            stampCommittedElementAndClearLiveStroke(committed)
             coordinator?.parent.onCommitElements(next)
-            rerenderInkView()
 
         case .drawShape(let targetTouch, _, var draft):
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
             mode = .idle
-            updateLiveStrokeLayer()
             if hypot(draft.end.x - draft.start.x, draft.end.y - draft.start.y) >= 4 {
                 draft.bounds = Geometry.computeShapeBounds(draft)
+                let committed = CanvasElement.shape(draft)
                 var next = elements
-                next.append(.shape(draft))
+                next.append(committed)
                 self.elements = next
+                pendingLocalCommitCount += 1
+                stampCommittedElementAndClearLiveStroke(committed)
                 coordinator?.parent.onCommitElements(next)
-                rerenderInkView()
+            } else {
+                updateLiveStrokeLayer()
             }
 
         case .erase(let targetTouch, _, let working, let changed):
@@ -1476,8 +1710,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             updateEraserOverlay()
             if changed {
                 self.elements = working
+                pendingLocalCommitCount += 1
+                rerenderInkLayer()
                 coordinator?.parent.onCommitElements(working)
-                rerenderInkView()
             }
 
         case .lassoDraw(let targetTouch, let poly):
@@ -1532,10 +1767,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 if case .image(let img) = el { return img }
                 return nil
             }
-            coordinator?.parent.onCommitElements(next)
+            pendingLocalCommitCount += 1
             updateVisibleImageLayers()
-            rerenderInkView()
+            rerenderInkLayer()
             updateSelectionOverlay()
+            coordinator?.parent.onCommitElements(next)
 
         case .selectionScale(let targetTouch, let origin, _, _, let lastScale, _, let baseElements):
             guard touches.contains(targetTouch) else { return }
@@ -1558,10 +1794,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 if case .image(let img) = el { return img }
                 return nil
             }
-            coordinator?.parent.onCommitElements(next)
+            pendingLocalCommitCount += 1
             updateVisibleImageLayers()
-            rerenderInkView()
+            rerenderInkLayer()
             updateSelectionOverlay()
+            coordinator?.parent.onCommitElements(next)
 
         case .idle:
             break
@@ -1586,97 +1823,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         return nil
     }
 
-    // MARK: - CoreGraphics Drawing (Periodic Guides + Overscanned Ink + GPU Overlays/Images)
-
-    private func drawGuidesLayer(_ ctx: CGContext) {
-        drawGuides(ctx)
-    }
-
-    private func drawInkLayer(_ ctx: CGContext) {
-        ctx.saveGState()
-        ctx.translateBy(x: inkRenderedCamera.offset.x - inkOrigin.x, y: inkRenderedCamera.offset.y - inkOrigin.y)
-        ctx.scaleBy(x: inkRenderedCamera.zoom, y: inkRenderedCamera.zoom)
-
-        let viewWorld = CGRect(
-            x: (inkOrigin.x - inkRenderedCamera.offset.x) / inkRenderedCamera.zoom,
-            y: (inkOrigin.y - inkRenderedCamera.offset.y) / inkRenderedCamera.zoom,
-            width: inkView.bounds.width / inkRenderedCamera.zoom,
-            height: inkView.bounds.height / inkRenderedCamera.zoom
-        ).insetBy(dx: -24, dy: -24)
-
-        let activeList = workingElements ?? elements
-        for el in activeList {
-            if case .image = el { continue }
-            if el.id == editingTextID { continue }
-            if hiddenInkIDs.contains(el.id) { continue }
-            guard el.bounds.intersects(viewWorld) else { continue }
-            drawElement(ctx, el)
-        }
-
-        ctx.restoreGState()
-    }
-
-    private func drawGuides(_ ctx: CGContext) {
-        guard guide != .none, guidesTileSize > 0 else { return }
-
-        let guideColor = bgColor.isDark
-            ? UIColor(white: 1.0, alpha: 0.11).cgColor
-            : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 0.11).cgColor
-
-        let step = guidesTileSize
-        let maxX = guidesView.bounds.width
-        let maxY = guidesView.bounds.height
-
-        ctx.saveGState()
-        ctx.setFillColor(guideColor)
-        ctx.setStrokeColor(guideColor)
-        ctx.setLineWidth(1.0)
-
-        switch guide {
-        case .dots:
-            let r = max(1.1, 1.3 * guidesRenderedZoom)
-            let dotsPath = CGMutablePath()
-            var x: CGFloat = 0
-            while x <= maxX {
-                var y: CGFloat = 0
-                while y <= maxY {
-                    dotsPath.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                    y += step
-                }
-                x += step
-            }
-            ctx.addPath(dotsPath)
-            ctx.fillPath()
-        case .grid:
-            ctx.beginPath()
-            var x: CGFloat = 0
-            while x <= maxX {
-                ctx.move(to: CGPoint(x: x, y: 0))
-                ctx.addLine(to: CGPoint(x: x, y: maxY))
-                x += step
-            }
-            var y: CGFloat = 0
-            while y <= maxY {
-                ctx.move(to: CGPoint(x: 0, y: y))
-                ctx.addLine(to: CGPoint(x: maxX, y: y))
-                y += step
-            }
-            ctx.strokePath()
-        case .ruled:
-            ctx.beginPath()
-            var y: CGFloat = 0
-            while y <= maxY {
-                ctx.move(to: CGPoint(x: 0, y: y))
-                ctx.addLine(to: CGPoint(x: maxX, y: y))
-                y += step
-            }
-            ctx.strokePath()
-        case .none:
-            break
-        }
-
-        ctx.restoreGState()
-    }
+    // MARK: - CoreGraphics Element Rendering
 
     private func cachedPath(for stroke: StrokeElement) -> CGPath {
         let key = PathCacheKey(pointCount: stroke.points.count, bounds: stroke.bounds, rawPathD: stroke.rawPathD)

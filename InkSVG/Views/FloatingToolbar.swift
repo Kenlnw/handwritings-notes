@@ -6,10 +6,6 @@ struct FloatingToolbar: View {
     @Binding var colorHex: String
     @Binding var strokeSize: CGFloat
     var bgColor: PaperBg
-    var canUndo: Bool
-    var canRedo: Bool
-    var onUndo: () -> Void
-    var onRedo: () -> Void
 
     private let sizePresets: [(label: String, size: CGFloat)] = [
         ("S", 2.5),
@@ -81,22 +77,6 @@ struct FloatingToolbar: View {
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                 }
-
-                Divider().frame(height: 24).padding(.horizontal, 2)
-
-                Button(action: onUndo) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 36, height: 36)
-                }
-                .disabled(!canUndo)
-
-                Button(action: onRedo) {
-                    Image(systemName: "arrow.uturn.forward")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 36, height: 36)
-                }
-                .disabled(!canRedo)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -108,6 +88,6 @@ struct FloatingToolbar: View {
                 .stroke(Color.primary.opacity(0.10), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.14), radius: 14, y: 5)
-        .frame(maxWidth: 820)
+        .frame(maxWidth: 740)
     }
 }

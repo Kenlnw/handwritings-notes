@@ -30,10 +30,6 @@ enum SVGCodec {
             .replacingOccurrences(of: "'", with: "&apos;")
     }
 
-    private static func encodePoints(_ points: [CGPoint]) -> String {
-        points.map { "\(fmt1($0.x)),\(fmt1($0.y))" }.joined(separator: ";")
-    }
-
     private static func decodePoints(_ raw: String?) -> [CGPoint] {
         guard let raw, !raw.isEmpty else { return [] }
         var pts: [CGPoint] = []
@@ -80,10 +76,9 @@ enum SVGCodec {
                 let kind = s.isHighlighter ? "highlighter" : "pen"
                 let d = s.rawPathD ?? Geometry.buildSmoothSVGPathD(points: s.points)
                 guard !d.isEmpty else { continue }
-                let ptsAttr = s.points.isEmpty ? "" : " data-pts=\"\(encodePoints(s.points))\""
                 let opacityAttr = s.opacity < 0.99 ? " opacity=\"\(fmt(s.opacity))\"" : ""
                 lines.append(
-                    "  <path data-id=\"\(esc(s.id))\" data-kind=\"\(kind)\" data-size=\"\(fmt(s.width))\"\(ptsAttr) d=\"\(esc(d))\" fill=\"none\" stroke=\"\(esc(s.colorHex))\" stroke-width=\"\(fmt(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
+                    "  <path data-id=\"\(esc(s.id))\" data-kind=\"\(kind)\" d=\"\(esc(d))\" fill=\"none\" stroke=\"\(esc(s.colorHex))\" stroke-width=\"\(fmt(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
                 )
 
             case .shape(let sh):
@@ -267,7 +262,10 @@ enum SVGCodec {
 
             if tag == "path" {
                 let d = attrs["d"] ?? ""
-                let pts = SVGCodec.decodePoints(attrs["data-pts"])
+                var pts = SVGCodec.decodePoints(attrs["data-pts"])
+                if pts.isEmpty && (kind == "pen" || kind == "highlighter") {
+                    pts = Geometry.extractPointsFromSmoothSVGPathD(d) ?? []
+                }
                 let opacity = num(attrs["opacity"], fallback: 1.0)
                 let isHighlighter = kind == "highlighter" || (attrs["fill"] == "none" && opacity < 0.99)
                 let width = num(attrs["data-size"] ?? attrs["stroke-width"], fallback: isHighlighter ? 18 : 4)

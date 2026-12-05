@@ -4,8 +4,13 @@ struct TopBarView: View {
     var noteDisplayPath: String
     var activeURL: URL?
     @Binding var pencilOnly: Bool
+    @Binding var isReadMode: Bool
     @Binding var bgColor: PaperBg
     @Binding var guide: GuideType
+    var canUndo: Bool
+    var canRedo: Bool
+    var onUndo: () -> Void
+    var onRedo: () -> Void
     var onToggleSidebar: () -> Void
     var onRenameNote: (String) -> Void
     var onPaperChanged: () -> Void
@@ -16,7 +21,7 @@ struct TopBarView: View {
 
     var body: some View {
         HStack {
-            // Left: Sidebar toggle + Note title
+            // Left: Sidebar toggle + Note title + Undo/Redo sticking next to title bar
             HStack(spacing: 8) {
                 Button(action: onToggleSidebar) {
                     Image(systemName: "sidebar.left")
@@ -48,29 +53,78 @@ struct TopBarView: View {
                 .background(.ultraThinMaterial)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+
+                if !isReadMode {
+                    HStack(spacing: 2) {
+                        Button(action: onUndo) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 15, weight: .medium))
+                                .frame(width: 36, height: 40)
+                        }
+                        .disabled(!canUndo)
+                        .accessibilityLabel("Undo")
+
+                        Divider().frame(height: 18)
+
+                        Button(action: onRedo) {
+                            Image(systemName: "arrow.uturn.forward")
+                                .font(.system(size: 15, weight: .medium))
+                                .frame(width: 36, height: 40)
+                        }
+                        .disabled(!canRedo)
+                        .accessibilityLabel("Redo")
+                    }
+                    .foregroundStyle(.primary)
+                    .background(.ultraThinMaterial)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+                }
             }
 
             Spacer()
 
-            // Right: Pencil-only toggle, Paper & Guide, Share .svg
+            // Right: Read Mode, Pencil Only, Paper & Guide, Share .svg
             HStack(spacing: 8) {
                 Button {
-                    pencilOnly.toggle()
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isReadMode.toggle()
+                    }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: pencilOnly ? "pencil.and.outline" : "hand.draw")
-                        Text(pencilOnly ? "Pencil Only" : "Touch + Pencil")
+                        Image(systemName: isReadMode ? "book.fill" : "book")
+                        Text(isReadMode ? "Reading" : "Read")
                             .font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 12)
                     .frame(height: 40)
-                    .foregroundStyle(pencilOnly ? Color.accentColor : Color.primary)
-                    .background(pencilOnly ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.ultraThinMaterial))
+                    .foregroundStyle(isReadMode ? Color.white : Color.primary)
+                    .background(isReadMode ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.ultraThinMaterial))
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(pencilOnly ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.10))
+                            .stroke(isReadMode ? Color.accentColor : Color.primary.opacity(0.10))
                     )
+                }
+
+                if !isReadMode {
+                    Button {
+                        pencilOnly.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: pencilOnly ? "pencil.and.outline" : "hand.draw")
+                            Text(pencilOnly ? "Pencil Only" : "Touch + Pencil")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 40)
+                        .foregroundStyle(pencilOnly ? Color.accentColor : Color.primary)
+                        .background(pencilOnly ? AnyShapeStyle(Color.accentColor.opacity(0.14)) : AnyShapeStyle(.ultraThinMaterial))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(pencilOnly ? Color.accentColor.opacity(0.5) : Color.primary.opacity(0.10))
+                        )
+                    }
                 }
 
                 Button {

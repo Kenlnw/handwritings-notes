@@ -10,6 +10,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     var colorHex: String
     var strokeSize: CGFloat
     var pencilOnly: Bool
+    var isReadMode: Bool
     @Binding var selectedIDs: Set<String>
     var onCommitElements: ([CanvasElement]) -> Void
     var onPencilDoubleTap: () -> Void
@@ -31,6 +32,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
             colorHex: colorHex,
             strokeSize: strokeSize,
             pencilOnly: pencilOnly,
+            isReadMode: isReadMode,
             selectedIDs: selectedIDs
         )
     }
@@ -59,6 +61,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var colorHex: String = "#1E293B"
     private var strokeSize: CGFloat = 4.5
     private var pencilOnly: Bool = true
+    private var isReadMode: Bool = false
     private var selectedIDs: Set<String> = []
 
     private enum Mode {
@@ -113,6 +116,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        guard !isReadMode else { return }
         coordinator?.parent.onPencilDoubleTap()
     }
 
@@ -125,6 +129,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         colorHex: String,
         strokeSize: CGFloat,
         pencilOnly: Bool,
+        isReadMode: Bool,
         selectedIDs: Set<String>
     ) {
         let elementsChanged = self.elements != elements
@@ -144,6 +149,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         self.colorHex = colorHex
         self.strokeSize = strokeSize
         self.pencilOnly = pencilOnly
+        self.isReadMode = isReadMode
         self.selectedIDs = selectedIDs
 
         if elementsChanged {
@@ -310,8 +316,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         guard let primary = touches.first else { return }
 
-        // Native palm rejection: when Pencil Only is ON, direct touches only pan/zoom
-        if tool == .pan || (pencilOnly && primary.type != .pencil) {
+        // Read Mode or native palm rejection: pan/zoom only
+        if isReadMode || (pencilOnly && primary.type != .pencil) {
             mode = .pan(lastScreen: primary.location(in: self))
             return
         }
@@ -607,6 +613,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             mode = .idle
             if draft.points.count == 1, let p = draft.points.first {
                 draft.points.append(CGPoint(x: p.x + 0.2, y: p.y + 0.2))
+            } else if draft.points.count > 2 {
+                draft.points = Geometry.simplifyRDP(draft.points, epsilon: 0.4)
             }
             draft.bounds = Geometry.computeStrokeBounds(draft)
             var next = elements
@@ -865,7 +873,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     private func cachedPath(for stroke: StrokeElement) -> CGPath {
-        let key = stroke.rawPathD ?? "\(stroke.points.count)"
+        let key = stroke.rawPathD
+            ?? "\(stroke.points.count)|\(stroke.bounds.minX)|\(stroke.bounds.minY)|\(stroke.bounds.width)|\(stroke.bounds.height)"
         if let cached = pathCache[stroke.id], cached.key == key {
             return cached.path
         }

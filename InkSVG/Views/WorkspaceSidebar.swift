@@ -143,6 +143,11 @@ struct WorkspaceSidebar: View {
                                         ? item.name
                                         : (item.name as NSString).deletingPathExtension
                                 },
+                                onDuplicate: { item in
+                                    if let copyURL = workspace.duplicateItem(at: item.url) {
+                                        onSelectNote(copyURL)
+                                    }
+                                },
                                 onDelete: { item in
                                     workspace.deleteItem(at: item.url)
                                 }
@@ -241,6 +246,7 @@ private struct TreeNodeRow: View {
     let onNewNoteInFolder: (URL) -> Void
     let onNewSubfolder: (URL) -> Void
     let onRename: (FileNode) -> Void
+    let onDuplicate: (FileNode) -> Void
     let onDelete: (FileNode) -> Void
 
     private var isExpanded: Bool {
@@ -311,6 +317,7 @@ private struct TreeNodeRow: View {
                                 onNewNoteInFolder: onNewNoteInFolder,
                                 onNewSubfolder: onNewSubfolder,
                                 onRename: onRename,
+                                onDuplicate: onDuplicate,
                                 onDelete: onDelete
                             )
                         )
@@ -344,6 +351,9 @@ private struct TreeNodeRow: View {
             .contextMenu {
                 ShareLink(item: node.url) {
                     Label("Share .svg", systemImage: "square.and.arrow.up")
+                }
+                Button { onDuplicate(node) } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
                 }
                 Button { onRename(node) } label: {
                     Label("Rename", systemImage: "pencil")

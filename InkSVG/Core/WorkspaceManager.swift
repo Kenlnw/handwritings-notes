@@ -228,6 +228,20 @@ final class WorkspaceManager: ObservableObject {
     }
 
     @discardableResult
+    func duplicateItem(at url: URL) -> URL? {
+        let dir = url.deletingLastPathComponent()
+        let stem = (url.lastPathComponent as NSString).deletingPathExtension
+        let copyURL = uniqueURL(in: dir, fileName: "\(stem) Copy.svg")
+        do {
+            try fm.copyItem(at: url, to: copyURL)
+            refreshTree()
+            return copyURL
+        } catch {
+            return nil
+        }
+    }
+
+    @discardableResult
     func importSVG(from sourceURL: URL, into folderURL: URL? = nil) -> URL? {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {

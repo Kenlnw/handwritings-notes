@@ -67,7 +67,6 @@ enum ToolType: String, CaseIterable, Identifiable {
     case rect
     case ellipse
     case text
-    case pan
 
     var id: String { rawValue }
 
@@ -82,7 +81,6 @@ enum ToolType: String, CaseIterable, Identifiable {
         case .rect: return "Rect"
         case .ellipse: return "Ellipse"
         case .text: return "Text"
-        case .pan: return "Pan"
         }
     }
 
@@ -97,7 +95,6 @@ enum ToolType: String, CaseIterable, Identifiable {
         case .rect: return "rectangle"
         case .ellipse: return "circle"
         case .text: return "textformat"
-        case .pan: return "hand.raised"
         }
     }
 

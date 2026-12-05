@@ -10,6 +10,14 @@ enum Geometry {
         return String(format: "%.2f", Double(rounded))
     }
 
+    private static func fmt1(_ n: CGFloat) -> String {
+        let rounded = (n * 10).rounded() / 10
+        if rounded == rounded.rounded() {
+            return String(Int(rounded))
+        }
+        return String(format: "%.1f", Double(rounded))
+    }
+
     static func midPoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
         CGPoint(x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5)
     }
@@ -40,28 +48,121 @@ enum Geometry {
         return path
     }
 
-    /// Builds matching smooth midpoint quadratic Bezier SVG path `d` string.
+    /// Builds matching smooth midpoint quadratic Bezier SVG path `d` string (1-decimal compact precision).
     static func buildSmoothSVGPathD(points: [CGPoint]) -> String {
         guard let first = points.first else { return "" }
         if points.count == 1 {
-            return "M \(fmt(first.x)) \(fmt(first.y)) L \(fmt(first.x + 0.1)) \(fmt(first.y + 0.1))"
+            return "M \(fmt1(first.x)) \(fmt1(first.y)) L \(fmt1(first.x + 0.1)) \(fmt1(first.y + 0.1))"
         }
 
-        var parts = ["M \(fmt(first.x)) \(fmt(first.y))"]
+        var parts = ["M \(fmt1(first.x)) \(fmt1(first.y))"]
         if points.count == 2 {
-            parts.append("L \(fmt(points[1].x)) \(fmt(points[1].y))")
+            parts.append("L \(fmt1(points[1].x)) \(fmt1(points[1].y))")
             return parts.joined(separator: " ")
         }
 
         for i in 1..<(points.count - 1) {
             let ctrl = points[i]
             let mid = midPoint(ctrl, points[i + 1])
-            parts.append("Q \(fmt(ctrl.x)) \(fmt(ctrl.y)) \(fmt(mid.x)) \(fmt(mid.y))")
+            parts.append("Q \(fmt1(ctrl.x)) \(fmt1(ctrl.y)) \(fmt1(mid.x)) \(fmt1(mid.y))")
         }
         if let last = points.last {
-            parts.append("L \(fmt(last.x)) \(fmt(last.y))")
+            parts.append("L \(fmt1(last.x)) \(fmt1(last.y))")
         }
         return parts.joined(separator: " ")
+    }
+
+    /// Ramer-Douglas-Peucker simplification keeping tight loops smooth while trimming redundant collinear points.
+    static func simplifyRDP(_ points: [CGPoint], epsilon: CGFloat = 0.4) -> [CGPoint] {
+        guard points.count > 2 else { return points }
+
+        func rdpRange(_ startIdx: Int, _ endIdx: Int, keep: inout [Bool]) {
+            guard endIdx - startIdx > 1 else { return }
+            let a = points[startIdx]
+            let b = points[endIdx]
+            var maxDist: CGFloat = -1
+            var splitIdx = startIdx
+
+            for i in (startIdx + 1)..<endIdx {
+                let d = distancePointToSegment(points[i], a, b)
+                if d > maxDist {
+                    maxDist = d
+                    splitIdx = i
+                }
+            }
+
+            if maxDist > epsilon {
+                keep[splitIdx] = true
+                rdpRange(startIdx, splitIdx, keep: &keep)
+                rdpRange(splitIdx, endIdx, keep: &keep)
+            }
+        }
+
+        var keep = Array(repeating: false, count: points.count)
+        keep[0] = true
+        keep[points.count - 1] = true
+        rdpRange(0, points.count - 1, keep: &keep)
+
+        var result: [CGPoint] = []
+        result.reserveCapacity(points.count)
+        for i in 0..<points.count where keep[i] {
+            result.append(points[i])
+        }
+        return result
+    }
+
+    /// Recovers original stroke control points directly from our smooth `M ... Q ... L ...` SVG `d` string.
+    static func extractPointsFromSmoothSVGPathD(_ d: String) -> [CGPoint]? {
+        let pattern = #"([MLQ])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#
+        guard !d.isEmpty, let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        // Bail out to rawPathD for any external path commands (C, Z, relative m/l/q, etc.)
+        if d.rangeOfCharacter(from: CharacterSet(charactersIn: "CcSsTtAaZzmlq")) != nil {
+            return nil
+        }
+
+        let ns = d as NSString
+        let matches = regex.matches(in: d, range: NSRange(location: 0, length: ns.length))
+        var tokens: [String] = []
+        tokens.reserveCapacity(matches.count)
+        for m in matches {
+            tokens.append(ns.substring(with: m.range))
+        }
+
+        var i = 0
+        var cmd: Character = "M"
+        var pts: [CGPoint] = []
+
+        func nextNum() -> CGFloat? {
+            guard i < tokens.count, let v = Double(tokens[i]) else { return nil }
+            i += 1
+            return CGFloat(v)
+        }
+
+        while i < tokens.count {
+            let tok = tokens[i]
+            if tok.count == 1, let ch = tok.first, "MLQ".contains(ch) {
+                cmd = ch
+                i += 1
+                continue
+            }
+
+            switch cmd {
+            case "M":
+                guard let x = nextNum(), let y = nextNum() else { return nil }
+                pts.append(CGPoint(x: x, y: y))
+                cmd = "L"
+            case "Q":
+                guard let cx = nextNum(), let cy = nextNum(),
+                      let _ = nextNum(), let _ = nextNum() else { return nil }
+                pts.append(CGPoint(x: cx, y: cy))
+            case "L":
+                guard let x = nextNum(), let y = nextNum() else { return nil }
+                pts.append(CGPoint(x: x, y: y))
+            default:
+                return nil
+            }
+        }
+        return pts.isEmpty ? nil : pts
     }
 
     /// Computes explicit arrowhead path (CGPath + SVG `d`) without SVG `<marker>`.

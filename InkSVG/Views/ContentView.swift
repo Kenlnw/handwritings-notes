@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var colorHex: String = "#1E293B"
     @State private var strokeSize: CGFloat = 4.5
     @State private var pencilOnly: Bool = true
+    @State private var isReadMode: Bool = false
     @State private var selectedIDs: Set<String> = []
 
     @State private var sidebarOpen: Bool = false
@@ -58,6 +59,7 @@ struct ContentView: View {
                         colorHex: colorHex,
                         strokeSize: strokeSize,
                         pencilOnly: pencilOnly,
+                        isReadMode: isReadMode,
                         selectedIDs: $selectedIDs,
                         onCommitElements: commitElements,
                         onPencilDoubleTap: {
@@ -67,14 +69,18 @@ struct ContentView: View {
                     )
                     .ignoresSafeArea()
 
-                    // Top Bar
                     VStack {
                         TopBarView(
                             noteDisplayPath: activeURL.map { workspace.relativePath(for: $0) } ?? "Untitled.svg",
                             activeURL: activeURL,
                             pencilOnly: $pencilOnly,
+                            isReadMode: $isReadMode,
                             bgColor: $document.bgColor,
                             guide: $document.guide,
+                            canUndo: !undoStack.isEmpty,
+                            canRedo: !redoStack.isEmpty,
+                            onUndo: handleUndo,
+                            onRedo: handleRedo,
                             onToggleSidebar: {
                                 withAnimation(.easeInOut(duration: 0.2)) {
                                     sidebarOpen.toggle()
@@ -103,7 +109,7 @@ struct ContentView: View {
                         .padding(.horizontal, 14)
                         .padding(.top, 10)
 
-                        if !selectedIDs.isEmpty {
+                        if !isReadMode && !selectedIDs.isEmpty {
                             SelectionBarView(
                                 palette: document.bgColor.paletteHexes,
                                 onRecolor: { hex in
@@ -135,30 +141,31 @@ struct ContentView: View {
                         }
 
                         Spacer()
-                    }
 
-                    // Bottom Floating Toolbar & Zoom Pill
-                    VStack {
-                        Spacer()
                         HStack {
                             Spacer()
                             zoomControls(viewport: geo.size)
                                 .padding(.trailing, 14)
                                 .padding(.bottom, 8)
                         }
-                        FloatingToolbar(
-                            tool: $tool,
-                            colorHex: $colorHex,
-                            strokeSize: $strokeSize,
-                            bgColor: document.bgColor,
-                            canUndo: !undoStack.isEmpty,
-                            canRedo: !redoStack.isEmpty,
-                            onUndo: handleUndo,
-                            onRedo: handleRedo
-                        )
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 14)
+
+                        if !isReadMode {
+                            FloatingToolbar(
+                                tool: $tool,
+                                colorHex: $colorHex,
+                                strokeSize: $strokeSize,
+                                bgColor: document.bgColor
+                            )
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 14)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
+                }
+            }
+            .onChange(of: isReadMode) { _, reading in
+                if reading {
+                    selectedIDs = []
                 }
             }
             .onAppear {
@@ -275,11 +282,12 @@ struct ContentView: View {
     }
 
     private func duplicateSelection() {
+        let shift = max(28, 36 / camera.zoom)
         var copies: [CanvasElement] = []
         var newIDs = Set<String>()
         for el in document.elements where selectedIDs.contains(el.id) {
             let newID = UUID().uuidString
-            let translated = el.translated(dx: 28, dy: 28)
+            let translated = el.translated(dx: shift, dy: shift)
             let cloned: CanvasElement
             switch translated {
             case .stroke(let s):
@@ -320,6 +328,7 @@ struct ContentView: View {
         if !copies.isEmpty {
             commitElements(document.elements + copies)
             selectedIDs = newIDs
+            showToast("Duplicated \(copies.count) item\(copies.count == 1 ? "" : "s")")
         }
     }
 

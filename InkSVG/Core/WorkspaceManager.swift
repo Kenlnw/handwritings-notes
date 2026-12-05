@@ -18,6 +18,7 @@ final class WorkspaceManager: ObservableObject {
 
     private let bookmarkKey = "inksvg.workspaceBookmarkData"
     private let fm = FileManager.default
+    private let saveQueue = DispatchQueue(label: "com.inksvg.save", qos: .utility)
     private var activeSecurityURL: URL?
 
     var defaultRootURL: URL {
@@ -155,13 +156,25 @@ final class WorkspaceManager: ObservableObject {
         return SVGCodec.parse(text)
     }
 
-    func writeNote(_ doc: NoteDocument, to url: URL) {
+    nonisolated private static func writeDocumentToDisk(_ doc: NoteDocument, to url: URL) {
         let svg = SVGCodec.serialize(doc)
         let dir = url.deletingLastPathComponent()
-        if !fm.fileExists(atPath: dir.path) {
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         try? svg.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    func writeNote(_ doc: NoteDocument, to url: URL) {
+        saveQueue.sync {
+            Self.writeDocumentToDisk(doc, to: url)
+        }
+    }
+
+    func writeNoteAsync(_ doc: NoteDocument, to url: URL) {
+        saveQueue.async {
+            Self.writeDocumentToDisk(doc, to: url)
+        }
     }
 
     @discardableResult

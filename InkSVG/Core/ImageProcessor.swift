@@ -57,8 +57,9 @@ enum ImageProcessor {
 
     static func decode(base64: String) -> UIImage? {
         let cleaned = base64.components(separatedBy: .whitespacesAndNewlines).joined()
-        guard let data = Data(base64Encoded: cleaned) else { return nil }
-        return UIImage(data: data)
+        guard let data = Data(base64Encoded: cleaned),
+              let img = UIImage(data: data) else { return nil }
+        return img.preparingForDisplay() ?? img
     }
 
     /// Distinguishes genuinely transparent PNGs from opaque iPad screenshots that carry an unused alpha channel.

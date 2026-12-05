@@ -3,6 +3,7 @@ import UIKit
 
 struct InkCanvasRepresentable: UIViewRepresentable {
     var elements: [CanvasElement]
+    var elementsVersion: Int
     @Binding var camera: CameraState
     var bgColor: PaperBg
     var guide: GuideType
@@ -25,6 +26,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
         context.coordinator.parent = self
         uiView.syncFromSwiftUI(
             elements: elements,
+            elementsVersion: elementsVersion,
             camera: camera,
             bgColor: bgColor,
             guide: guide,
@@ -50,10 +52,32 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     }
 }
 
+private final class CallbackDrawView: UIView {
+    var onDraw: ((CGContext, CGRect) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        onDraw?(ctx, bounds)
+    }
+}
+
 final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDelegate {
     weak var coordinator: InkCanvasRepresentable.Coordinator?
 
     private var elements: [CanvasElement] = []
+    private var elementsVersion: Int = -1
     private var camera = CameraState()
     private var bgColor: PaperBg = .warm
     private var guide: GuideType = .dots
@@ -88,6 +112,13 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var eraserCursor: CGPoint?
     private var pathCache: [String: (key: String, path: CGPath)] = [:]
     private var imageCache: [String: UIImage] = [:]
+    private var imageLayers: [String: CALayer] = [:]
+
+    // GPU-composited layer stack (bottom -> top): paper bg -> guidesView -> imageContainerLayer -> inkView -> liveStrokeLayer
+    private let guidesView = CallbackDrawView()
+    private let imageContainerLayer = CALayer()
+    private let inkView = CallbackDrawView()
+    private let liveStrokeLayer = CAShapeLayer()
 
     // Inline text editor
     private var textView: UITextView?
@@ -109,11 +140,42 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private func setup() {
         isMultipleTouchEnabled = true
         isOpaque = true
-        contentMode = .redraw
+        backgroundColor = bgColor.uiColor
+
+        guidesView.onDraw = { [weak self] ctx, _ in
+            self?.drawGuidesLayer(ctx)
+        }
+        addSubview(guidesView)
+
+        imageContainerLayer.anchorPoint = .zero
+        imageContainerLayer.position = .zero
+        layer.addSublayer(imageContainerLayer)
+
+        inkView.onDraw = { [weak self] ctx, _ in
+            self?.drawInkLayer(ctx)
+        }
+        addSubview(inkView)
+
+        liveStrokeLayer.anchorPoint = .zero
+        liveStrokeLayer.position = .zero
+        liveStrokeLayer.lineCap = .round
+        liveStrokeLayer.lineJoin = .round
+        liveStrokeLayer.fillColor = nil
+        layer.addSublayer(liveStrokeLayer)
+
+        applyCameraTransformToGPULayers()
 
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
         addInteraction(pencilInteraction)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guidesView.frame = bounds
+        inkView.frame = bounds
+        guidesView.setNeedsDisplay()
+        inkView.setNeedsDisplay()
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
@@ -123,6 +185,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     func syncFromSwiftUI(
         elements: [CanvasElement],
+        elementsVersion: Int,
         camera: CameraState,
         bgColor: PaperBg,
         guide: GuideType,
@@ -133,17 +196,25 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         isReadMode: Bool,
         selectedIDs: Set<String>
     ) {
-        let elementsChanged = self.elements != elements
+        let elementsChanged = self.elementsVersion != elementsVersion
+        let bgChanged = self.bgColor != bgColor
+        let guideChanged = self.guide != guide
+        let selectionChanged = self.selectedIDs != selectedIDs
+        var cameraChanged = false
+
         self.elements = elements
-        if case .idle = mode {
-            self.camera = camera
-        } else if case .pan = mode {
-            // local camera is authoritative while panning
-        } else if case .pinch = mode {
-            // local camera is authoritative while pinching
-        } else {
-            self.camera = camera
+        self.elementsVersion = elementsVersion
+
+        switch mode {
+        case .pan, .pinch:
+            break
+        default:
+            if self.camera != camera {
+                self.camera = camera
+                cameraChanged = true
+            }
         }
+
         self.bgColor = bgColor
         self.guide = guide
         self.tool = tool
@@ -153,12 +224,24 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         self.isReadMode = isReadMode
         self.selectedIDs = selectedIDs
 
+        if bgChanged {
+            backgroundColor = bgColor.uiColor
+        }
+        if cameraChanged {
+            applyCameraTransformToGPULayers()
+        }
+        if bgChanged || guideChanged || cameraChanged {
+            guidesView.setNeedsDisplay()
+        }
         if elementsChanged {
             let validIDs = Set(elements.map { $0.id })
             pathCache = pathCache.filter { validIDs.contains($0.key) }
             imageCache = imageCache.filter { validIDs.contains($0.key) }
+            syncImageLayers(from: elements)
         }
-        setNeedsDisplay()
+        if elementsChanged || selectionChanged || cameraChanged || bgChanged {
+            inkView.setNeedsDisplay()
+        }
     }
 
     // MARK: - Coordinate Helpers
@@ -172,6 +255,117 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private func clampZoom(_ z: CGFloat) -> CGFloat {
         min(4.0, max(0.1, z))
+    }
+
+    private func applyCameraTransformToGPULayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let t = CGAffineTransform(translationX: camera.offset.x, y: camera.offset.y)
+            .scaledBy(x: camera.zoom, y: camera.zoom)
+        imageContainerLayer.setAffineTransform(t)
+        liveStrokeLayer.setAffineTransform(t)
+        CATransaction.commit()
+    }
+
+    private func syncImageLayers(from list: [CanvasElement]) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        var seen = Set<String>()
+        for el in list {
+            guard case .image(let img) = el else { continue }
+            seen.insert(img.id)
+
+            if let existing = imageLayers[img.id] {
+                if existing.frame != img.frame {
+                    existing.frame = img.frame
+                }
+            } else {
+                let uiImage: UIImage?
+                if let cached = imageCache[img.id] {
+                    uiImage = cached
+                } else if let decoded = ImageProcessor.decode(base64: img.base64Data) {
+                    imageCache[img.id] = decoded
+                    uiImage = decoded
+                } else {
+                    uiImage = nil
+                }
+
+                let layer = CALayer()
+                layer.frame = img.frame
+                layer.contents = uiImage?.cgImage
+                layer.contentsGravity = .resize
+                layer.minificationFilter = .trilinear
+                imageContainerLayer.addSublayer(layer)
+                imageLayers[img.id] = layer
+            }
+        }
+
+        for (id, layer) in imageLayers where !seen.contains(id) {
+            layer.removeFromSuperlayer()
+            imageLayers.removeValue(forKey: id)
+        }
+
+        CATransaction.commit()
+    }
+
+    private func updateLiveStrokeLayer() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        guard let draftElement else {
+            liveStrokeLayer.path = nil
+            CATransaction.commit()
+            return
+        }
+
+        switch draftElement {
+        case .stroke(let s):
+            liveStrokeLayer.path = Geometry.buildSmoothCGPath(points: s.points)
+            liveStrokeLayer.strokeColor = UIColor(hex: s.colorHex).cgColor
+            liveStrokeLayer.lineWidth = s.width
+            liveStrokeLayer.opacity = Float(s.opacity)
+            liveStrokeLayer.fillColor = nil
+
+        case .shape(let sh):
+            let path = CGMutablePath()
+            switch sh.shape {
+            case .line:
+                path.move(to: sh.start)
+                path.addLine(to: sh.end)
+            case .arrow:
+                path.move(to: sh.start)
+                path.addLine(to: sh.end)
+                let (headPath, _) = Geometry.buildArrowHeadPath(from: sh.start, to: sh.end, strokeWidth: sh.strokeWidth)
+                path.addPath(headPath)
+            case .rect:
+                let rect = CGRect(
+                    x: min(sh.start.x, sh.end.x),
+                    y: min(sh.start.y, sh.end.y),
+                    width: abs(sh.end.x - sh.start.x),
+                    height: abs(sh.end.y - sh.start.y)
+                )
+                path.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 6).cgPath)
+            case .ellipse:
+                let rect = CGRect(
+                    x: min(sh.start.x, sh.end.x),
+                    y: min(sh.start.y, sh.end.y),
+                    width: max(1, abs(sh.end.x - sh.start.x)),
+                    height: max(1, abs(sh.end.y - sh.start.y))
+                )
+                path.addEllipse(in: rect)
+            }
+            liveStrokeLayer.path = path
+            liveStrokeLayer.strokeColor = UIColor(hex: sh.colorHex).cgColor
+            liveStrokeLayer.lineWidth = sh.strokeWidth
+            liveStrokeLayer.opacity = 1.0
+            liveStrokeLayer.fillColor = nil
+
+        case .text, .image:
+            liveStrokeLayer.path = nil
+        }
+
+        CATransaction.commit()
     }
 
     private func pushCameraToSwiftUI() {
@@ -217,7 +411,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         self.editingTextWorldOrigin = origin
         self.editingTextFontSize = fontSize
         self.editingTextColorHex = colorHex
-        setNeedsDisplay()
+        inkView.setNeedsDisplay()
     }
 
     @objc private func handleTextDoneTap() {
@@ -275,7 +469,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             next.append(.text(newText))
             coordinator?.parent.onCommitElements(next)
         }
-        setNeedsDisplay()
+        inkView.setNeedsDisplay()
     }
 
     // MARK: - Touch Handling (240Hz Coalesced Apple Pencil + 2-Finger Pinch/Pan)
@@ -297,11 +491,15 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             case .drawStroke(_, let startedAt, _, _), .drawShape(_, let startedAt, _):
                 if CACurrentMediaTime() - startedAt < 0.14 {
                     draftElement = nil
+                    updateLiveStrokeLayer()
                 }
             default:
                 break
             }
-            workingElements = nil
+            if workingElements != nil {
+                workingElements = nil
+                syncImageLayers(from: elements)
+            }
             lassoPoints = []
             eraserCursor = nil
 
@@ -312,7 +510,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let mid = Geometry.midPoint(p1, p2)
             let dist = max(10, hypot(p2.x - p1.x, p2.y - p1.y))
             mode = .pinch(lastMid: mid, lastDist: dist)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
             return
         }
 
@@ -382,7 +580,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             coordinator?.parent.selectedIDs = []
             lassoPoints = [worldPt]
             mode = .lassoDraw(touch: primary, points: [worldPt])
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
             return
         }
 
@@ -401,7 +599,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let changed = filtered.count != elements.count
             workingElements = filtered
             mode = .erase(touch: primary, lastWorld: worldPt, working: filtered, changed: changed)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
             return
         }
 
@@ -422,7 +620,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             draft.bounds = Geometry.computeStrokeBounds(draft)
             draftElement = .stroke(draft)
             mode = .drawStroke(touch: primary, startedAt: CACurrentMediaTime(), draft: draft, lastRaw: worldPt)
-            setNeedsDisplay()
+            updateLiveStrokeLayer()
             return
         }
 
@@ -440,7 +638,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             draft.bounds = Geometry.computeShapeBounds(draft)
             draftElement = .shape(draft)
             mode = .drawShape(touch: primary, startedAt: CACurrentMediaTime(), draft: draft)
-            setNeedsDisplay()
+            updateLiveStrokeLayer()
         }
     }
 
@@ -475,8 +673,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 zoom: nextZoom
             )
             mode = .pinch(lastMid: mid, lastDist: dist)
-            pushCameraToSwiftUI()
-            setNeedsDisplay()
+            applyCameraTransformToGPULayers()
+            guidesView.setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .pan(let lastScreen):
             guard let t = touches.first else { return }
@@ -484,8 +683,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             camera.offset.x += cur.x - lastScreen.x
             camera.offset.y += cur.y - lastScreen.y
             mode = .pan(lastScreen: cur)
-            pushCameraToSwiftUI()
-            setNeedsDisplay()
+            applyCameraTransformToGPULayers()
+            guidesView.setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .drawStroke(let targetTouch, let startedAt, var draft, var lastRaw):
             guard touches.contains(targetTouch) else { return }
@@ -512,7 +712,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             draft.bounds = Geometry.computeStrokeBounds(draft)
             draftElement = .stroke(draft)
             mode = .drawStroke(touch: targetTouch, startedAt: startedAt, draft: draft, lastRaw: lastRaw)
-            setNeedsDisplay()
+            updateLiveStrokeLayer()
 
         case .drawShape(let targetTouch, let startedAt, var draft):
             guard touches.contains(targetTouch) else { return }
@@ -520,7 +720,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             draft.bounds = Geometry.computeShapeBounds(draft)
             draftElement = .shape(draft)
             mode = .drawShape(touch: targetTouch, startedAt: startedAt, draft: draft)
-            setNeedsDisplay()
+            updateLiveStrokeLayer()
 
         case .erase(let targetTouch, let lastWorld, var working, var changed):
             guard touches.contains(targetTouch) else { return }
@@ -537,7 +737,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 workingElements = next
             }
             mode = .erase(touch: targetTouch, lastWorld: w, working: working, changed: changed)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .lassoDraw(let targetTouch, var pts):
             guard touches.contains(targetTouch) else { return }
@@ -546,7 +746,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 pts.append(w)
                 lassoPoints = pts
                 mode = .lassoDraw(touch: targetTouch, points: pts)
-                setNeedsDisplay()
+                inkView.setNeedsDisplay()
             }
 
         case .selectionMove(let targetTouch, let startWorld, let baseElements, _):
@@ -559,7 +759,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             }
             workingElements = next
             mode = .selectionMove(touch: targetTouch, startWorld: startWorld, baseElements: baseElements, working: next)
-            setNeedsDisplay()
+            syncImageLayers(from: next)
+            inkView.setNeedsDisplay()
 
         case .selectionScale(let targetTouch, let origin, let startSize, let corner, let baseElements, _):
             guard touches.contains(targetTouch) else { return }
@@ -577,7 +778,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             }
             workingElements = next
             mode = .selectionScale(touch: targetTouch, origin: origin, startSize: startSize, corner: corner, baseElements: baseElements, working: next)
-            setNeedsDisplay()
+            syncImageLayers(from: next)
+            inkView.setNeedsDisplay()
 
         case .idle:
             break
@@ -590,12 +792,22 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         for t in touches { activeTouches.removeValue(forKey: t) }
+        let wasPanOrPinch: Bool
+        switch mode {
+        case .pan, .pinch: wasPanOrPinch = true
+        default: wasPanOrPinch = false
+        }
         draftElement = nil
         workingElements = nil
         lassoPoints = []
         eraserCursor = nil
         mode = .idle
-        setNeedsDisplay()
+        updateLiveStrokeLayer()
+        syncImageLayers(from: elements)
+        inkView.setNeedsDisplay()
+        if wasPanOrPinch {
+            pushCameraToSwiftUI()
+        }
     }
 
     private func finishTouches(_ touches: Set<UITouch>) {
@@ -608,17 +820,20 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let fingersLeft = activeTouches.keys.filter { $0.type == .direct }.count
             if fingersLeft < 2 {
                 mode = .idle
+                pushCameraToSwiftUI()
             }
 
         case .pan:
             if activeTouches.isEmpty {
                 mode = .idle
+                pushCameraToSwiftUI()
             }
 
         case .drawStroke(let targetTouch, _, var draft, _):
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
             mode = .idle
+            updateLiveStrokeLayer()
             if draft.points.count == 1, let p = draft.points.first {
                 draft.points.append(CGPoint(x: p.x + 0.2, y: p.y + 0.2))
             } else if draft.points.count > 2 {
@@ -628,19 +843,20 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             var next = elements
             next.append(.stroke(draft))
             coordinator?.parent.onCommitElements(next)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .drawShape(let targetTouch, _, var draft):
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
             mode = .idle
+            updateLiveStrokeLayer()
             if hypot(draft.end.x - draft.start.x, draft.end.y - draft.start.y) >= 4 {
                 draft.bounds = Geometry.computeShapeBounds(draft)
                 var next = elements
                 next.append(.shape(draft))
                 coordinator?.parent.onCommitElements(next)
             }
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .erase(let targetTouch, _, let working, let changed):
             guard touches.contains(targetTouch) else { return }
@@ -650,7 +866,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             if changed {
                 coordinator?.parent.onCommitElements(working)
             }
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .lassoDraw(let targetTouch, let poly):
             guard touches.contains(targetTouch) else { return }
@@ -680,21 +896,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 selectedIDs = matched
                 coordinator?.parent.selectedIDs = matched
             }
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .selectionMove(let targetTouch, _, _, let working):
             guard touches.contains(targetTouch) else { return }
             workingElements = nil
             mode = .idle
             coordinator?.parent.onCommitElements(working)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .selectionScale(let targetTouch, _, _, _, _, let working):
             guard touches.contains(targetTouch) else { return }
             workingElements = nil
             mode = .idle
             coordinator?.parent.onCommitElements(working)
-            setNeedsDisplay()
+            inkView.setNeedsDisplay()
 
         case .idle:
             break
@@ -719,23 +935,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         return nil
     }
 
-    // MARK: - CoreGraphics Drawing
+    // MARK: - CoreGraphics Drawing (Split into Guides + Ink layers; Images & Live Stroke run on GPU CALayers)
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    private func drawGuidesLayer(_ ctx: CGContext) {
+        ctx.saveGState()
+        ctx.translateBy(x: camera.offset.x, y: camera.offset.y)
+        ctx.scaleBy(x: camera.zoom, y: camera.zoom)
+        drawGuides(ctx)
+        ctx.restoreGState()
+    }
 
-        // 1. Paper background
-        ctx.setFillColor(bgColor.uiColor.cgColor)
-        ctx.fill(bounds)
-
+    private func drawInkLayer(_ ctx: CGContext) {
         ctx.saveGState()
         ctx.translateBy(x: camera.offset.x, y: camera.offset.y)
         ctx.scaleBy(x: camera.zoom, y: camera.zoom)
 
-        // 2. Infinite guides
-        drawGuides(ctx)
-
-        // 3. Elements (viewport culled): Pass 1 images behind ink, Pass 2 strokes/shapes/text on top
         let viewWorld = CGRect(
             x: -camera.offset.x / camera.zoom,
             y: -camera.offset.y / camera.zoom,
@@ -745,19 +959,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         let activeList = workingElements ?? elements
         for el in activeList {
-            guard case .image = el else { continue }
-            guard el.bounds.intersects(viewWorld) else { continue }
-            drawElement(ctx, el)
-        }
-        for el in activeList {
             if case .image = el { continue }
             if el.id == editingTextID { continue }
             guard el.bounds.intersects(viewWorld) else { continue }
             drawElement(ctx, el)
-        }
-
-        if let draftElement {
-            drawElement(ctx, draftElement)
         }
 
         // 4. Active lasso
@@ -987,21 +1192,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             }
             UIGraphicsPopContext()
 
-        case .image(let img):
-            let uiImage: UIImage?
-            if let cached = imageCache[img.id] {
-                uiImage = cached
-            } else if let decoded = ImageProcessor.decode(base64: img.base64Data) {
-                imageCache[img.id] = decoded
-                uiImage = decoded
-            } else {
-                uiImage = nil
-            }
-            if let uiImage {
-                UIGraphicsPushContext(ctx)
-                uiImage.draw(in: img.frame)
-                UIGraphicsPopContext()
-            }
+        case .image:
+            break
         }
     }
 }

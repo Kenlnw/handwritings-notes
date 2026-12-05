@@ -8,6 +8,7 @@ struct ContentView: View {
 
     @State private var activeURL: URL?
     @State private var document: NoteDocument = .empty
+    @State private var elementsVersion: Int = 0
     @State private var camera: CameraState = CameraState()
 
     @State private var tool: ToolType = .pen
@@ -58,6 +59,7 @@ struct ContentView: View {
                 ZStack {
                     InkCanvasRepresentable(
                         elements: document.elements,
+                        elementsVersion: elementsVersion,
                         camera: $camera,
                         bgColor: document.bgColor,
                         guide: document.guide,
@@ -279,6 +281,7 @@ struct ContentView: View {
         let loaded = workspace.readNote(at: url)
         activeURL = url
         document = loaded
+        elementsVersion &+= 1
         colorHex = loaded.bgColor.defaultInkHex
         selectedIDs = []
         undoStack = []
@@ -290,6 +293,7 @@ struct ContentView: View {
         undoStack = Array(undoStack.suffix(maxHistory - 1)) + [document.elements]
         redoStack = []
         document.elements = next
+        elementsVersion &+= 1
         scheduleSave()
     }
 
@@ -297,6 +301,7 @@ struct ContentView: View {
         guard let prev = undoStack.popLast() else { return }
         redoStack.append(document.elements)
         document.elements = prev
+        elementsVersion &+= 1
         selectedIDs = []
         scheduleSave()
     }
@@ -305,6 +310,7 @@ struct ContentView: View {
         guard let next = redoStack.popLast() else { return }
         undoStack.append(document.elements)
         document.elements = next
+        elementsVersion &+= 1
         selectedIDs = []
         scheduleSave()
     }
@@ -434,7 +440,7 @@ struct ContentView: View {
         saveTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled else { return }
-            workspace.writeNote(docSnapshot, to: url)
+            workspace.writeNoteAsync(docSnapshot, to: url)
         }
     }
 

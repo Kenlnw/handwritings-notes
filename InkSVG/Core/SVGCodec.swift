@@ -161,9 +161,8 @@ enum SVGCodec {
                 let iy = fmt1(img.frame.origin.y)
                 let iw = fmt1(img.frame.width)
                 let ih = fmt1(img.frame.height)
-                let dataURI = "data:\(img.mimeType);base64,\(img.base64Data)"
                 lines.append(
-                    "  <image data-id=\"\(esc(img.id))\" data-kind=\"image\" x=\"\(ix)\" y=\"\(iy)\" width=\"\(iw)\" height=\"\(ih)\" preserveAspectRatio=\"none\" href=\"\(esc(dataURI))\" />"
+                    "  <image data-id=\"\(esc(img.id))\" data-kind=\"image\" x=\"\(ix)\" y=\"\(iy)\" width=\"\(iw)\" height=\"\(ih)\" preserveAspectRatio=\"none\" href=\"data:\(esc(img.mimeType));base64,\(img.base64Data)\" />"
                 )
             }
         }
@@ -188,6 +187,8 @@ enum SVGCodec {
     }
 
     private final class ParserDelegate: NSObject, XMLParserDelegate {
+        private static let numberRegex = try? NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
+
         var elements: [CanvasElement] = []
         var bgColor: PaperBg = .warm
         var guide: GuideType = .dots
@@ -205,8 +206,7 @@ enum SVGCodec {
         }
 
         private func estimateRawBounds(_ d: String) -> CGRect {
-            let pattern = #"-?\d+(?:\.\d+)?"#
-            guard let regex = try? NSRegularExpression(pattern: pattern) else {
+            guard let regex = Self.numberRegex else {
                 return CGRect(x: 0, y: 0, width: 100, height: 100)
             }
             let ns = d as NSString
@@ -376,9 +376,10 @@ enum SVGCodec {
                 if href.hasPrefix("data:"), let commaIdx = href.firstIndex(of: ",") {
                     let meta = String(href[href.index(href.startIndex, offsetBy: 5)..<commaIdx])
                     let mime = meta.split(separator: ";").first.map(String.init) ?? "image/jpeg"
-                    let b64 = String(href[href.index(after: commaIdx)...])
-                        .components(separatedBy: .whitespacesAndNewlines)
-                        .joined()
+                    let rawB64 = String(href[href.index(after: commaIdx)...])
+                    let b64 = rawB64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+                        ? rawB64.components(separatedBy: .whitespacesAndNewlines).joined()
+                        : rawB64
                     let x = num(attrs["x"])
                     let y = num(attrs["y"])
                     let w = num(attrs["width"])

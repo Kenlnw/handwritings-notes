@@ -1,4 +1,5 @@
 import CoreGraphics
+import ImageIO
 import UIKit
 
 enum ImageProcessor {
@@ -6,6 +7,43 @@ enum ImageProcessor {
         let mimeType: String
         let base64Data: String
         let pixelSize: CGSize
+        let previewImage: UIImage
+    }
+
+    static let decodeQueue = DispatchQueue(label: "com.inksvg.imageDecode", qos: .userInitiated)
+    static let lodBuckets = [384, 800, 1600]
+
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 120 * 1024 * 1024
+        cache.countLimit = 64
+        return cache
+    }()
+
+    static func bucket(forScreenMaxPixels px: CGFloat) -> Int {
+        if px <= 384 { return 384 }
+        if px <= 800 { return 800 }
+        return 1600
+    }
+
+    static func cachedImage(id: String, bucket: Int) -> UIImage? {
+        imageCache.object(forKey: "\(id)@\(bucket)" as NSString)
+    }
+
+    static func bestCachedImage(id: String) -> (image: UIImage, bucket: Int)? {
+        for b in lodBuckets.reversed() {
+            if let img = cachedImage(id: id, bucket: b) {
+                return (img, b)
+            }
+        }
+        return nil
+    }
+
+    static func storeImage(_ image: UIImage, id: String, bucket: Int) {
+        let pxW = max(1, Int(image.size.width * image.scale))
+        let pxH = max(1, Int(image.size.height * image.scale))
+        let cost = pxW * pxH * 4
+        imageCache.setObject(image, forKey: "\(id)@\(bucket)" as NSString, cost: cost)
     }
 
     static func process(
@@ -35,7 +73,8 @@ enum ImageProcessor {
             return ProcessedImage(
                 mimeType: "image/png",
                 base64Data: pngData.base64EncodedString(),
-                pixelSize: targetSize
+                pixelSize: targetSize,
+                previewImage: resized
             )
         }
 
@@ -44,19 +83,45 @@ enum ImageProcessor {
             return ProcessedImage(
                 mimeType: "image/png",
                 base64Data: pngData.base64EncodedString(),
-                pixelSize: targetSize
+                pixelSize: targetSize,
+                previewImage: resized
             )
         }
 
         return ProcessedImage(
             mimeType: "image/jpeg",
             base64Data: jpegData.base64EncodedString(),
-            pixelSize: targetSize
+            pixelSize: targetSize,
+            previewImage: resized
         )
     }
 
+    static func decodeThumbnail(base64: String, maxPixelSize: Int) -> UIImage? {
+        let cleaned = base64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+            ? base64.components(separatedBy: .whitespacesAndNewlines).joined()
+            : base64
+        guard let data = Data(base64Encoded: cleaned) else { return nil }
+
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cgImage)
+            }
+        }
+
+        guard let img = UIImage(data: data) else { return nil }
+        return img.preparingForDisplay() ?? img
+    }
+
     static func decode(base64: String) -> UIImage? {
-        let cleaned = base64.components(separatedBy: .whitespacesAndNewlines).joined()
+        let cleaned = base64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
+            ? base64.components(separatedBy: .whitespacesAndNewlines).joined()
+            : base64
         guard let data = Data(base64Encoded: cleaned),
               let img = UIImage(data: data) else { return nil }
         return img.preparingForDisplay() ?? img

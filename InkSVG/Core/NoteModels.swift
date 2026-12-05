@@ -279,6 +279,27 @@ struct NoteDocument: Equatable {
 }
 
 extension UIColor {
+    private static let hexCacheLock = NSLock()
+    private static var hexCache: [String: UIColor] = [:]
+
+    static func cached(hex: String) -> UIColor {
+        hexCacheLock.lock()
+        if let existing = hexCache[hex] {
+            hexCacheLock.unlock()
+            return existing
+        }
+        hexCacheLock.unlock()
+
+        let color = UIColor(hex: hex)
+        hexCacheLock.lock()
+        if hexCache.count > 256 {
+            hexCache.removeAll(keepingCapacity: true)
+        }
+        hexCache[hex] = color
+        hexCacheLock.unlock()
+        return color
+    }
+
     convenience init(hex: String) {
         let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         var int: UInt64 = 0

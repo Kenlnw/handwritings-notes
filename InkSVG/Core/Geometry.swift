@@ -2,6 +2,10 @@ import CoreGraphics
 import Foundation
 
 enum Geometry {
+    private static let smoothPathRegex = try? NSRegularExpression(pattern: #"([MLQ])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
+    private static let basicPathRegex = try? NSRegularExpression(pattern: #"([MLQCZmlqcz])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
+    private static let nonSmoothPathChars = CharacterSet(charactersIn: "CcSsTtAaZzmlq")
+
     private static func fmt(_ n: CGFloat) -> String {
         let rounded = (n * 100).rounded() / 100
         if rounded == rounded.rounded() {
@@ -113,10 +117,9 @@ enum Geometry {
 
     /// Recovers original stroke control points directly from our smooth `M ... Q ... L ...` SVG `d` string.
     static func extractPointsFromSmoothSVGPathD(_ d: String) -> [CGPoint]? {
-        let pattern = #"([MLQ])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#
-        guard !d.isEmpty, let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        guard !d.isEmpty, let regex = smoothPathRegex else { return nil }
         // Bail out to rawPathD for any external path commands (C, Z, relative m/l/q, etc.)
-        if d.rangeOfCharacter(from: CharacterSet(charactersIn: "CcSsTtAaZzmlq")) != nil {
+        if d.rangeOfCharacter(from: nonSmoothPathChars) != nil {
             return nil
         }
 
@@ -163,6 +166,33 @@ enum Geometry {
             }
         }
         return pts.isEmpty ? nil : pts
+    }
+
+    /// Computes explicit arrowhead CGPath without string formatting overhead for rendering hot paths.
+    static func buildArrowHeadCGPath(from start: CGPoint, to end: CGPoint, strokeWidth: CGFloat) -> CGPath {
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let len = hypot(dx, dy)
+        let path = CGMutablePath()
+        guard len >= 1 else { return path }
+
+        let headLen = max(12.0, strokeWidth * 4.2)
+        let angle = atan2(dy, dx)
+        let spread = CGFloat.pi / 6.5
+
+        let left = CGPoint(
+            x: end.x - headLen * cos(angle - spread),
+            y: end.y - headLen * sin(angle - spread)
+        )
+        let right = CGPoint(
+            x: end.x - headLen * cos(angle + spread),
+            y: end.y - headLen * sin(angle + spread)
+        )
+
+        path.move(to: left)
+        path.addLine(to: end)
+        path.addLine(to: right)
+        return path
     }
 
     /// Computes explicit arrowhead path (CGPath + SVG `d`) without SVG `<marker>`.
@@ -403,8 +433,7 @@ enum Geometry {
     /// Parses basic M / L / Q / C / Z SVG path commands for externally imported SVG `<path>` elements.
     static func parseBasicSVGPathD(_ d: String) -> CGPath {
         let path = CGMutablePath()
-        let pattern = #"([MLQCZmlqcz])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return path }
+        guard let regex = basicPathRegex else { return path }
         let ns = d as NSString
         let matches = regex.matches(in: d, range: NSRange(location: 0, length: ns.length))
 

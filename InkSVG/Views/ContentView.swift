@@ -23,6 +23,7 @@ struct ContentView: View {
     @State private var redoStack: [[CanvasElement]] = []
 
     @State private var saveTask: Task<Void, Never>?
+    @State private var noteLoadGeneration: Int = 0
     @State private var toastMessage: String?
 
     @State private var showPhotoPicker = false
@@ -278,15 +279,23 @@ struct ContentView: View {
 
     private func openNote(at url: URL, viewport: CGSize) {
         flushPendingSave()
-        let loaded = workspace.readNote(at: url)
+        noteLoadGeneration &+= 1
+        let gen = noteLoadGeneration
         activeURL = url
-        document = loaded
-        elementsVersion &+= 1
-        colorHex = loaded.bgColor.defaultInkHex
         selectedIDs = []
         undoStack = []
         redoStack = []
-        camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+
+        Task { @MainActor in
+            let loaded = await Task.detached(priority: .userInitiated) {
+                WorkspaceManager.readNoteOffMain(at: url)
+            }.value
+            guard noteLoadGeneration == gen else { return }
+            document = loaded
+            elementsVersion &+= 1
+            colorHex = loaded.bgColor.defaultInkHex
+            camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+        }
     }
 
     private func commitElements(_ next: [CanvasElement]) {
@@ -386,51 +395,67 @@ struct ContentView: View {
     }
 
     private func insertImages(_ rawImages: [UIImage], viewport: CGSize) {
-        let maxWorldW = min(max(220, viewport.width * 0.55), 520) / camera.zoom
-        let maxWorldH = min(max(220, viewport.height * 0.55), 520) / camera.zoom
+        guard !rawImages.isEmpty else { return }
+        let zoom = camera.zoom
+        let offset = camera.offset
+        let maxWorldW = min(max(220, viewport.width * 0.55), 520) / zoom
+        let maxWorldH = min(max(220, viewport.height * 0.55), 520) / zoom
         let centerWorld = CGPoint(
-            x: (viewport.width * 0.5 - camera.offset.x) / camera.zoom,
-            y: (viewport.height * 0.5 - camera.offset.y) / camera.zoom
+            x: (viewport.width * 0.5 - offset.x) / zoom,
+            y: (viewport.height * 0.5 - offset.y) / zoom
         )
+        let stepOffset = 24 / zoom
 
-        var added: [CanvasElement] = []
-        var newIDs = Set<String>()
-        let stepOffset = 24 / camera.zoom
+        Task { @MainActor in
+            let prepared = await Task.detached(priority: .userInitiated) {
+                var items: [(element: ImageElement, preview: UIImage, pixelMax: CGFloat)] = []
+                items.reserveCapacity(rawImages.count)
 
-        for (idx, rawImage) in rawImages.enumerated() {
-            guard let processed = ImageProcessor.process(rawImage) else { continue }
-            let pxW = max(1, processed.pixelSize.width)
-            let pxH = max(1, processed.pixelSize.height)
-            let fitScale = min(maxWorldW / pxW, maxWorldH / pxH)
-            let worldW = pxW * fitScale
-            let worldH = pxH * fitScale
-            let offset = CGFloat(idx) * stepOffset
+                for (idx, rawImage) in rawImages.enumerated() {
+                    guard let processed = ImageProcessor.process(rawImage) else { continue }
+                    let pxW = max(1, processed.pixelSize.width)
+                    let pxH = max(1, processed.pixelSize.height)
+                    let fitScale = min(maxWorldW / pxW, maxWorldH / pxH)
+                    let worldW = pxW * fitScale
+                    let worldH = pxH * fitScale
+                    let shift = CGFloat(idx) * stepOffset
 
-            let frame = CGRect(
-                x: centerWorld.x - worldW * 0.5 + offset,
-                y: centerWorld.y - worldH * 0.5 + offset,
-                width: worldW,
-                height: worldH
-            )
-            let imageEl = ImageElement(
-                id: UUID().uuidString,
-                mimeType: processed.mimeType,
-                base64Data: processed.base64Data,
-                frame: frame
-            )
-            added.append(.image(imageEl))
-            newIDs.insert(imageEl.id)
+                    let frame = CGRect(
+                        x: centerWorld.x - worldW * 0.5 + shift,
+                        y: centerWorld.y - worldH * 0.5 + shift,
+                        width: worldW,
+                        height: worldH
+                    )
+                    let imageEl = ImageElement(
+                        id: UUID().uuidString,
+                        mimeType: processed.mimeType,
+                        base64Data: processed.base64Data,
+                        frame: frame
+                    )
+                    items.append((imageEl, processed.previewImage, max(pxW, pxH)))
+                }
+                return items
+            }.value
+
+            guard !prepared.isEmpty else {
+                showToast("Could not process image")
+                return
+            }
+
+            var added: [CanvasElement] = []
+            var newIDs = Set<String>()
+            for item in prepared {
+                let bucket = ImageProcessor.bucket(forScreenMaxPixels: item.pixelMax)
+                ImageProcessor.storeImage(item.preview, id: item.element.id, bucket: bucket)
+                added.append(.image(item.element))
+                newIDs.insert(item.element.id)
+            }
+
+            commitElements(document.elements + added)
+            tool = .lasso
+            selectedIDs = newIDs
+            showToast(added.count == 1 ? "Inserted image" : "Inserted \(added.count) images")
         }
-
-        guard !added.isEmpty else {
-            showToast("Could not process image")
-            return
-        }
-
-        commitElements(document.elements + added)
-        tool = .lasso
-        selectedIDs = newIDs
-        showToast(added.count == 1 ? "Inserted image" : "Inserted \(added.count) images")
     }
 
     private func scheduleSave() {
@@ -438,17 +463,22 @@ struct ContentView: View {
         guard let url = activeURL else { return }
         let docSnapshot = document
         saveTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
+            saveTask = nil
             workspace.writeNoteAsync(docSnapshot, to: url)
         }
     }
 
     private func flushPendingSave() {
-        saveTask?.cancel()
-        saveTask = nil
-        if let url = activeURL {
-            workspace.writeNote(document, to: url)
+        if let pendingTask = saveTask {
+            pendingTask.cancel()
+            saveTask = nil
+            if let url = activeURL {
+                workspace.writeNote(document, to: url)
+            }
+        } else {
+            workspace.waitForPendingSaves()
         }
     }
 

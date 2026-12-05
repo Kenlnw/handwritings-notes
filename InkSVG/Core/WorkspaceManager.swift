@@ -18,8 +18,55 @@ final class WorkspaceManager: ObservableObject {
 
     private let bookmarkKey = "inksvg.workspaceBookmarkData"
     private let fm = FileManager.default
-    private let saveQueue = DispatchQueue(label: "com.inksvg.save", qos: .utility)
+    private let saveCoordinator = SaveCoordinator()
     private var activeSecurityURL: URL?
+
+    private final class SaveCoordinator {
+        private let queue = DispatchQueue(label: "com.inksvg.save", qos: .utility)
+        private let lock = NSLock()
+        private var pending: (doc: NoteDocument, url: URL)?
+        private var isDraining = false
+
+        func enqueue(_ doc: NoteDocument, to url: URL, write: @escaping (NoteDocument, URL) -> Void) {
+            lock.lock()
+            pending = (doc, url)
+            let shouldStart = !isDraining
+            if shouldStart {
+                isDraining = true
+            }
+            lock.unlock()
+
+            guard shouldStart else { return }
+            queue.async { [self] in
+                while true {
+                    lock.lock()
+                    guard let next = pending else {
+                        isDraining = false
+                        lock.unlock()
+                        return
+                    }
+                    pending = nil
+                    lock.unlock()
+                    write(next.doc, next.url)
+                }
+            }
+        }
+
+        func writeSync(_ doc: NoteDocument, to url: URL, write: (NoteDocument, URL) -> Void) {
+            lock.lock()
+            if pending?.url == url {
+                pending = nil
+            }
+            lock.unlock()
+            queue.sync {
+                write(doc, url)
+            }
+        }
+
+        func waitUntilIdle() {
+            queue.sync {}
+        }
+    }
 
     var defaultRootURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -149,11 +196,15 @@ final class WorkspaceManager: ObservableObject {
         return result
     }
 
-    func readNote(at url: URL) -> NoteDocument {
+    nonisolated static func readNoteOffMain(at url: URL) -> NoteDocument {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
             return .empty
         }
         return SVGCodec.parse(text)
+    }
+
+    func readNote(at url: URL) -> NoteDocument {
+        Self.readNoteOffMain(at: url)
     }
 
     nonisolated private static func writeDocumentToDisk(_ doc: NoteDocument, to url: URL) {
@@ -166,15 +217,19 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func writeNote(_ doc: NoteDocument, to url: URL) {
-        saveQueue.sync {
-            Self.writeDocumentToDisk(doc, to: url)
+        saveCoordinator.writeSync(doc, to: url) { d, u in
+            Self.writeDocumentToDisk(d, to: u)
         }
     }
 
     func writeNoteAsync(_ doc: NoteDocument, to url: URL) {
-        saveQueue.async {
-            Self.writeDocumentToDisk(doc, to: url)
+        saveCoordinator.enqueue(doc, to: url) { d, u in
+            Self.writeDocumentToDisk(d, to: u)
         }
+    }
+
+    func waitForPendingSaves() {
+        saveCoordinator.waitUntilIdle()
     }
 
     @discardableResult

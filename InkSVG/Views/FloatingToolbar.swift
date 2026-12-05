@@ -75,7 +75,7 @@ struct FloatingToolbar: View {
                     } label: {
                         Text(preset.label)
                             .font(.caption.weight(.bold))
-                            .frame(minWidth: 30, height: 30)
+                            .frame(minWidth: 30, minHeight: 30)
                             .background(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
                             .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
                             .clipShape(RoundedRectangle(cornerRadius: 8))

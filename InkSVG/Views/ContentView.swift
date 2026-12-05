@@ -190,7 +190,7 @@ struct ContentView: View {
             } label: {
                 Text("\(Int(round(camera.zoom * 100)))%")
                     .font(.caption.weight(.semibold))
-                    .frame(minWidth: 44, height: 30)
+                    .frame(minWidth: 44, minHeight: 30)
             }
 
             Button {

@@ -2,6 +2,21 @@ import Foundation
 import SwiftUI
 import UIKit
 
+enum ShortID {
+    private static let alphabet: [UInt8] = Array(
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf8
+    )
+
+    static func generate(length: Int = 10) -> String {
+        var rng = SystemRandomNumberGenerator()
+        var chars = [UInt8](repeating: 0, count: length)
+        for i in 0..<length {
+            chars[i] = alphabet[Int.random(in: 0..<62, using: &rng)]
+        }
+        return String(decoding: chars, as: UTF8.self)
+    }
+}
+
 enum PaperBg: String, CaseIterable, Codable, Hashable {
     case warm = "#FAF9F6"
     case white = "#FFFFFF"

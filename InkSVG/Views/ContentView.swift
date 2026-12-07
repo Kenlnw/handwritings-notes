@@ -338,7 +338,7 @@ struct ContentView: View {
         var copies: [CanvasElement] = []
         var newIDs = Set<String>()
         for el in document.elements where selectedIDs.contains(el.id) {
-            let newID = UUID().uuidString
+            let newID = ShortID.generate()
             let translated = el.translated(dx: shift, dy: shift)
             let cloned: CanvasElement
             switch translated {
@@ -436,7 +436,7 @@ struct ContentView: View {
                         height: worldH
                     )
                     let imageEl = ImageElement(
-                        id: UUID().uuidString,
+                        id: ShortID.generate(),
                         mimeType: processed.mimeType,
                         base64Data: processed.base64Data,
                         frame: frame

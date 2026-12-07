@@ -2,9 +2,9 @@ import CoreGraphics
 import Foundation
 
 enum Geometry {
-    private static let smoothPathRegex = try? NSRegularExpression(pattern: #"([MLQ])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
-    private static let basicPathRegex = try? NSRegularExpression(pattern: #"([MLQCZmlqcz])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
-    private static let nonSmoothPathChars = CharacterSet(charactersIn: "CcSsTtAaZzmlq")
+    private static let smoothPathRegex = try? NSRegularExpression(pattern: #"([MLQTmlqt])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
+    private static let basicPathRegex = try? NSRegularExpression(pattern: #"([MLQTCZmlqtcz])|(-?\d*\.?\d+(?:[eE][+-]?\d+)?)"#)
+    private static let nonSmoothPathChars = CharacterSet(charactersIn: "CcSsAaZzHhVv")
 
     private static func fmt(_ n: CGFloat) -> String {
         let rounded = (n * 100).rounded() / 100
@@ -14,12 +14,37 @@ enum Geometry {
         return String(format: "%.2f", Double(rounded))
     }
 
-    private static func fmt1(_ n: CGFloat) -> String {
-        let rounded = (n * 10).rounded() / 10
-        if rounded == rounded.rounded() {
-            return String(Int(rounded))
+    @inline(__always)
+    private static func toTenths(_ n: CGFloat) -> Int {
+        Int((n * 10).rounded())
+    }
+
+    @inline(__always)
+    private static func midTenths(_ a: Int, _ b: Int) -> Int {
+        let sum = a + b
+        return sum >= 0 ? (sum + 1) / 2 : (sum - 1) / 2
+    }
+
+    @inline(__always)
+    private static func fmtTenths(_ t: Int) -> String {
+        if t % 10 == 0 {
+            return String(t / 10)
         }
-        return String(format: "%.1f", Double(rounded))
+        let sign = t < 0 ? "-" : ""
+        let absT = abs(t)
+        return "\(sign)\(absT / 10).\(absT % 10)"
+    }
+
+    @inline(__always)
+    private static func appendPair(_ out: inout String, _ x: Int, _ y: Int, leadingSep: Bool) {
+        if leadingSep && x >= 0 {
+            out.append(" ")
+        }
+        out.append(fmtTenths(x))
+        if y >= 0 {
+            out.append(" ")
+        }
+        out.append(fmtTenths(y))
     }
 
     static func midPoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint {
@@ -52,28 +77,81 @@ enum Geometry {
         return path
     }
 
-    /// Builds matching smooth midpoint quadratic Bezier SVG path `d` string (1-decimal compact precision).
+    /// Builds compact, zero-drift smooth midpoint quadratic Bezier SVG path `d` string using relative `q`/`t`/`l` in integer tenths.
     static func buildSmoothSVGPathD(points: [CGPoint]) -> String {
         guard let first = points.first else { return "" }
+        let x0 = toTenths(first.x)
+        let y0 = toTenths(first.y)
+
         if points.count == 1 {
-            return "M \(fmt1(first.x)) \(fmt1(first.y)) L \(fmt1(first.x + 0.1)) \(fmt1(first.y + 0.1))"
+            var out = "M"
+            appendPair(&out, x0, y0, leadingSep: false)
+            out.append("l0.1 0.1")
+            return out
         }
 
-        var parts = ["M \(fmt1(first.x)) \(fmt1(first.y))"]
         if points.count == 2 {
-            parts.append("L \(fmt1(points[1].x)) \(fmt1(points[1].y))")
-            return parts.joined(separator: " ")
+            let x1 = toTenths(points[1].x)
+            let y1 = toTenths(points[1].y)
+            var out = "M"
+            appendPair(&out, x0, y0, leadingSep: false)
+            out.append("l")
+            appendPair(&out, x1 - x0, y1 - y0, leadingSep: false)
+            return out
         }
 
-        for i in 1..<(points.count - 1) {
-            let ctrl = points[i]
-            let mid = midPoint(ctrl, points[i + 1])
-            parts.append("Q \(fmt1(ctrl.x)) \(fmt1(ctrl.y)) \(fmt1(mid.x)) \(fmt1(mid.y))")
+        var out = ""
+        out.reserveCapacity(points.count * 9)
+        out.append("M")
+        appendPair(&out, x0, y0, leadingSep: false)
+
+        var curX = x0
+        var curY = y0
+
+        // First quadratic segment (`q`) establishes initial control point
+        let c1X = toTenths(points[1].x)
+        let c1Y = toTenths(points[1].y)
+        let p2X = toTenths(points[2].x)
+        let p2Y = toTenths(points[2].y)
+        let m1X = midTenths(c1X, p2X)
+        let m1Y = midTenths(c1Y, p2Y)
+
+        out.append("q")
+        appendPair(&out, c1X - curX, c1Y - curY, leadingSep: false)
+        appendPair(&out, m1X - curX, m1Y - curY, leadingSep: true)
+
+        var lastCtrlX = c1X
+        var lastCtrlY = c1Y
+        curX = m1X
+        curY = m1Y
+
+        // Subsequent quadratic segments (`t`) use error-compensated midpoints from the reflected control point
+        if points.count > 3 {
+            out.append("t")
+            for i in 2..<(points.count - 1) {
+                let reflCtrlX = 2 * curX - lastCtrlX
+                let reflCtrlY = 2 * curY - lastCtrlY
+                let nextPX = toTenths(points[i + 1].x)
+                let nextPY = toTenths(points[i + 1].y)
+                let midX = midTenths(reflCtrlX, nextPX)
+                let midY = midTenths(reflCtrlY, nextPY)
+
+                appendPair(&out, midX - curX, midY - curY, leadingSep: i > 2)
+
+                lastCtrlX = reflCtrlX
+                lastCtrlY = reflCtrlY
+                curX = midX
+                curY = midY
+            }
         }
+
         if let last = points.last {
-            parts.append("L \(fmt1(last.x)) \(fmt1(last.y))")
+            let lastX = toTenths(last.x)
+            let lastY = toTenths(last.y)
+            out.append("l")
+            appendPair(&out, lastX - curX, lastY - curY, leadingSep: false)
         }
-        return parts.joined(separator: " ")
+        return out
     }
 
     /// Ramer-Douglas-Peucker simplification keeping tight loops smooth while trimming redundant collinear points.
@@ -115,10 +193,10 @@ enum Geometry {
         return result
     }
 
-    /// Recovers original stroke control points directly from our smooth `M ... Q ... L ...` SVG `d` string.
+    /// Recovers original stroke control points from both compact (`M...q...t...l...`) and legacy (`M ... Q ... L ...`) smooth SVG `d` strings.
     static func extractPointsFromSmoothSVGPathD(_ d: String) -> [CGPoint]? {
         guard !d.isEmpty, let regex = smoothPathRegex else { return nil }
-        // Bail out to rawPathD for any external path commands (C, Z, relative m/l/q, etc.)
+        // Bail out to rawPathD for non-quadratic/closed external path commands (C, S, A, Z, H, V)
         if d.rangeOfCharacter(from: nonSmoothPathChars) != nil {
             return nil
         }
@@ -133,7 +211,14 @@ enum Geometry {
 
         var i = 0
         var cmd: Character = "M"
+        var cur = CGPoint.zero
+        var lastQuadCtrl: CGPoint?
         var pts: [CGPoint] = []
+
+        @inline(__always)
+        func clean(_ v: CGFloat) -> CGFloat {
+            (v * 1000).rounded() / 1000
+        }
 
         func nextNum() -> CGFloat? {
             guard i < tokens.count, let v = Double(tokens[i]) else { return nil }
@@ -143,24 +228,48 @@ enum Geometry {
 
         while i < tokens.count {
             let tok = tokens[i]
-            if tok.count == 1, let ch = tok.first, "MLQ".contains(ch) {
+            if tok.count == 1, let ch = tok.first, "MLQTmlqt".contains(ch) {
                 cmd = ch
                 i += 1
                 continue
             }
 
             switch cmd {
-            case "M":
+            case "M", "m":
+                // Multi-subpath strings are external compound paths -> preserve via rawPathD
+                if !pts.isEmpty { return nil }
                 guard let x = nextNum(), let y = nextNum() else { return nil }
-                pts.append(CGPoint(x: x, y: y))
-                cmd = "L"
-            case "Q":
+                let pt = cmd == "m" ? CGPoint(x: clean(cur.x + x), y: clean(cur.y + y)) : CGPoint(x: x, y: y)
+                pts.append(pt)
+                cur = pt
+                lastQuadCtrl = nil
+                cmd = cmd == "m" ? "l" : "L"
+            case "Q", "q":
                 guard let cx = nextNum(), let cy = nextNum(),
-                      let _ = nextNum(), let _ = nextNum() else { return nil }
-                pts.append(CGPoint(x: cx, y: cy))
-            case "L":
+                      let ex = nextNum(), let ey = nextNum() else { return nil }
+                let ctrl = cmd == "q" ? CGPoint(x: clean(cur.x + cx), y: clean(cur.y + cy)) : CGPoint(x: cx, y: cy)
+                let end = cmd == "q" ? CGPoint(x: clean(cur.x + ex), y: clean(cur.y + ey)) : CGPoint(x: ex, y: ey)
+                pts.append(ctrl)
+                lastQuadCtrl = ctrl
+                cur = end
+            case "T", "t":
+                guard let ex = nextNum(), let ey = nextNum() else { return nil }
+                let ctrl: CGPoint
+                if let prev = lastQuadCtrl {
+                    ctrl = CGPoint(x: clean(2 * cur.x - prev.x), y: clean(2 * cur.y - prev.y))
+                } else {
+                    ctrl = cur
+                }
+                let end = cmd == "t" ? CGPoint(x: clean(cur.x + ex), y: clean(cur.y + ey)) : CGPoint(x: ex, y: ey)
+                pts.append(ctrl)
+                lastQuadCtrl = ctrl
+                cur = end
+            case "L", "l":
                 guard let x = nextNum(), let y = nextNum() else { return nil }
-                pts.append(CGPoint(x: x, y: y))
+                let pt = cmd == "l" ? CGPoint(x: clean(cur.x + x), y: clean(cur.y + y)) : CGPoint(x: x, y: y)
+                pts.append(pt)
+                lastQuadCtrl = nil
+                cur = pt
             default:
                 return nil
             }
@@ -220,7 +329,7 @@ enum Geometry {
         path.addLine(to: end)
         path.addLine(to: right)
 
-        let d = "M \(fmt(left.x)) \(fmt(left.y)) L \(fmt(end.x)) \(fmt(end.y)) L \(fmt(right.x)) \(fmt(right.y))"
+        let d = "M\(fmt(left.x)) \(fmt(left.y))L\(fmt(end.x)) \(fmt(end.y))L\(fmt(right.x)) \(fmt(right.y))"
         return (path, d)
     }
 
@@ -430,7 +539,7 @@ enum Geometry {
             || pointInPolygon(CGPoint(x: b.maxX, y: b.maxY), polygon: polygon)
     }
 
-    /// Parses basic M / L / Q / C / Z SVG path commands for externally imported SVG `<path>` elements.
+    /// Parses basic M / L / Q / T / C / Z SVG path commands for externally imported SVG `<path>` elements.
     static func parseBasicSVGPathD(_ d: String) -> CGPath {
         let path = CGMutablePath()
         guard let regex = basicPathRegex else { return path }
@@ -446,6 +555,7 @@ enum Geometry {
         var i = 0
         var cmd: Character = "M"
         var current = CGPoint.zero
+        var lastQuadCtrl: CGPoint?
 
         func nextNum() -> CGFloat? {
             guard i < tokens.count, let val = Double(tokens[i]) else { return nil }
@@ -455,11 +565,12 @@ enum Geometry {
 
         while i < tokens.count {
             let tok = tokens[i]
-            if tok.count == 1, let ch = tok.first, "MLQCZmlqcz".contains(ch) {
+            if tok.count == 1, let ch = tok.first, "MLQTCZmlqtcz".contains(ch) {
                 cmd = ch
                 i += 1
                 if cmd == "Z" || cmd == "z" {
                     path.closeSubpath()
+                    lastQuadCtrl = nil
                 }
                 continue
             }
@@ -470,12 +581,14 @@ enum Geometry {
                 let pt = cmd == "m" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.move(to: pt)
                 current = pt
+                lastQuadCtrl = nil
                 cmd = cmd == "m" ? "l" : "L"
             case "L", "l":
                 guard let x = nextNum(), let y = nextNum() else { i += 1; continue }
                 let pt = cmd == "l" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addLine(to: pt)
                 current = pt
+                lastQuadCtrl = nil
             case "Q", "q":
                 guard let cx = nextNum(), let cy = nextNum(), let x = nextNum(), let y = nextNum() else {
                     i += 1; continue
@@ -483,6 +596,16 @@ enum Geometry {
                 let ctrl = cmd == "q" ? CGPoint(x: current.x + cx, y: current.y + cy) : CGPoint(x: cx, y: cy)
                 let pt = cmd == "q" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addQuadCurve(to: pt, control: ctrl)
+                lastQuadCtrl = ctrl
+                current = pt
+            case "T", "t":
+                guard let x = nextNum(), let y = nextNum() else {
+                    i += 1; continue
+                }
+                let ctrl = lastQuadCtrl.map { CGPoint(x: 2 * current.x - $0.x, y: 2 * current.y - $0.y) } ?? current
+                let pt = cmd == "t" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
+                path.addQuadCurve(to: pt, control: ctrl)
+                lastQuadCtrl = ctrl
                 current = pt
             case "C", "c":
                 guard let c1x = nextNum(), let c1y = nextNum(),
@@ -494,6 +617,7 @@ enum Geometry {
                 let c2 = cmd == "c" ? CGPoint(x: current.x + c2x, y: current.y + c2y) : CGPoint(x: c2x, y: c2y)
                 let pt = cmd == "c" ? CGPoint(x: current.x + x, y: current.y + y) : CGPoint(x: x, y: y)
                 path.addCurve(to: pt, control1: c1, control2: c2)
+                lastQuadCtrl = nil
                 current = pt
             default:
                 i += 1

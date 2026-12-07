@@ -1180,7 +1180,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             return
         } else {
             var newText = TextElement(
-                id: UUID().uuidString,
+                id: ShortID.generate(),
                 text: trimmed,
                 origin: editingTextWorldOrigin,
                 fontSize: editingTextFontSize,
@@ -1361,7 +1361,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let width = isHL ? strokeSize * 4.5 : strokeSize
             let opacity: CGFloat = isHL ? 0.36 : 1.0
             var draft = StrokeElement(
-                id: UUID().uuidString,
+                id: ShortID.generate(),
                 isHighlighter: isHL,
                 colorHex: colorHex,
                 width: width,
@@ -1381,7 +1381,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         if let shapeKind = tool.shapeKind {
             var draft = ShapeElement(
-                id: UUID().uuidString,
+                id: ShortID.generate(),
                 shape: shapeKind,
                 colorHex: colorHex,
                 strokeWidth: max(2, strokeSize * 0.75),

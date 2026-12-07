@@ -14,11 +14,25 @@ enum SVGCodec {
     }
 
     private static func fmt1(_ n: CGFloat) -> String {
-        let r = (n * 10).rounded() / 10
-        if r == r.rounded() {
-            return String(Int(r))
+        let t = Int((n * 10).rounded())
+        if t % 10 == 0 {
+            return String(t / 10)
         }
-        return String(format: "%.1f", Double(r))
+        let sign = t < 0 ? "-" : ""
+        let absT = abs(t)
+        return "\(sign)\(absT / 10).\(absT % 10)"
+    }
+
+    private struct StrokeStyleKey: Equatable {
+        let kind: String
+        let colorHex: String
+        let widthStr: String
+        let opacityStr: String?
+    }
+
+    private struct PendingStroke {
+        let id: String
+        let d: String
     }
 
     private static func esc(_ str: String) -> String {
@@ -66,7 +80,7 @@ enum SVGCodec {
 
         var lines: [String] = [
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-            "<svg xmlns=\"\(svgNS)\" viewBox=\"\(fmt1(vx)) \(fmt1(vy)) \(fmt1(vw)) \(fmt1(vh))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" data-app=\"inksvg\" data-version=\"2\" data-bg=\"\(esc(doc.bgColor.rawValue))\" data-guide=\"\(esc(doc.guide.rawValue))\">",
+            "<svg xmlns=\"\(svgNS)\" viewBox=\"\(fmt1(vx)) \(fmt1(vy)) \(fmt1(vw)) \(fmt1(vh))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" data-app=\"inksvg\" data-version=\"3\" data-bg=\"\(esc(doc.bgColor.rawValue))\" data-guide=\"\(esc(doc.guide.rawValue))\">",
             "  <rect data-role=\"paper\" x=\"\(fmt1(vx))\" y=\"\(fmt1(vy))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" fill=\"\(esc(doc.bgColor.rawValue))\" />"
         ]
 
@@ -80,18 +94,54 @@ enum SVGCodec {
                 return true
             }
 
+        var runStyle: StrokeStyleKey?
+        var runStrokes: [PendingStroke] = []
+
+        func flushStrokeRun() {
+            guard let style = runStyle, !runStrokes.isEmpty else {
+                runStyle = nil
+                runStrokes.removeAll(keepingCapacity: true)
+                return
+            }
+            if runStrokes.count == 1 {
+                let item = runStrokes[0]
+                let opacityAttr = style.opacityStr.map { " opacity=\"\($0)\"" } ?? ""
+                lines.append(
+                    "  <path data-id=\"\(esc(item.id))\" data-kind=\"\(style.kind)\" d=\"\(esc(item.d))\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
+                )
+            } else {
+                let opacityAttr = style.opacityStr.map { " stroke-opacity=\"\($0)\"" } ?? ""
+                lines.append(
+                    "  <g data-kind=\"\(style.kind)\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr)>"
+                )
+                for item in runStrokes {
+                    lines.append("    <path data-id=\"\(esc(item.id))\" d=\"\(esc(item.d))\" />")
+                }
+                lines.append("  </g>")
+            }
+            runStyle = nil
+            runStrokes.removeAll(keepingCapacity: true)
+        }
+
         for el in orderedElements {
             switch el {
             case .stroke(let s):
-                let kind = s.isHighlighter ? "highlighter" : "pen"
                 let d = s.rawPathD ?? Geometry.buildSmoothSVGPathD(points: s.points)
                 guard !d.isEmpty else { continue }
-                let opacityAttr = s.opacity < 0.99 ? " opacity=\"\(fmt(s.opacity))\"" : ""
-                lines.append(
-                    "  <path data-id=\"\(esc(s.id))\" data-kind=\"\(kind)\" d=\"\(esc(d))\" fill=\"none\" stroke=\"\(esc(s.colorHex))\" stroke-width=\"\(fmt(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
+                let style = StrokeStyleKey(
+                    kind: s.isHighlighter ? "highlighter" : "pen",
+                    colorHex: s.colorHex,
+                    widthStr: fmt(s.width),
+                    opacityStr: s.opacity < 0.99 ? fmt(s.opacity) : nil
                 )
+                if runStyle != style {
+                    flushStrokeRun()
+                    runStyle = style
+                }
+                runStrokes.append(PendingStroke(id: s.id, d: d))
 
             case .shape(let sh):
+                flushStrokeRun()
                 let x1 = fmt1(sh.start.x)
                 let y1 = fmt1(sh.start.y)
                 let x2 = fmt1(sh.end.x)
@@ -136,6 +186,7 @@ enum SVGCodec {
                 }
 
             case .text(let t):
+                flushStrokeRun()
                 let tx = fmt1(t.origin.x)
                 let ty = fmt1(t.origin.y)
                 let fs = fmt1(t.fontSize)
@@ -157,6 +208,7 @@ enum SVGCodec {
                 lines.append("  </text>")
 
             case .image(let img):
+                flushStrokeRun()
                 let ix = fmt1(img.frame.origin.x)
                 let iy = fmt1(img.frame.origin.y)
                 let iw = fmt1(img.frame.width)
@@ -167,6 +219,7 @@ enum SVGCodec {
             }
         }
 
+        flushStrokeRun()
         lines.append("</svg>")
         return lines.joined(separator: "\n")
     }
@@ -188,17 +241,26 @@ enum SVGCodec {
 
     private final class ParserDelegate: NSObject, XMLParserDelegate {
         private static let numberRegex = try? NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
+        private static let inheritableGroupKeys = [
+            "data-kind", "fill", "stroke", "stroke-width", "data-size",
+            "opacity", "stroke-opacity", "font-size", "font-family"
+        ]
 
         var elements: [CanvasElement] = []
         var bgColor: PaperBg = .warm
         var guide: GuideType = .dots
 
-        private var inArrowGroup = false
+        private var arrowGroupDepth = 0
+        private var groupAttrStack: [[String: String]] = []
         private var inTextElement = false
         private var currentTextAttrs: [String: String] = [:]
         private var currentTspans: [String] = []
         private var currentChars = ""
         private var inTspan = false
+
+        private func attr(_ key: String, in local: [String: String]) -> String? {
+            local[key] ?? groupAttrStack.last?[key]
+        }
 
         private func num(_ str: String?, fallback: CGFloat = 0) -> CGFloat {
             guard let str, let d = Double(str) else { return fallback }
@@ -206,6 +268,13 @@ enum SVGCodec {
         }
 
         private func estimateRawBounds(_ d: String) -> CGRect {
+            let parsedPath = Geometry.parseBasicSVGPathD(d)
+            if !parsedPath.isEmpty {
+                let box = parsedPath.boundingBoxOfPath
+                if !box.isNull, box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite {
+                    return CGRect(x: box.minX, y: box.minY, width: max(4, box.width), height: max(4, box.height))
+                }
+            }
             guard let regex = Self.numberRegex else {
                 return CGRect(x: 0, y: 0, width: 100, height: 100)
             }
@@ -249,6 +318,13 @@ enum SVGCodec {
                 return
             }
 
+            if arrowGroupDepth > 0 {
+                if tag == "g" {
+                    arrowGroupDepth += 1
+                }
+                return
+            }
+
             if attrs["data-role"] == "paper" {
                 if let fill = attrs["fill"], let parsed = PaperBg(rawValue: fill) {
                     bgColor = parsed
@@ -256,29 +332,36 @@ enum SVGCodec {
                 return
             }
 
-            if inArrowGroup {
+            if tag == "g" {
+                if attrs["data-kind"] == "arrow" {
+                    arrowGroupDepth = 1
+                    let id = attrs["data-id"] ?? ShortID.generate()
+                    var shape = ShapeElement(
+                        id: id,
+                        shape: .arrow,
+                        colorHex: attrs["data-color"] ?? attr("stroke", in: attrs) ?? "#1E293B",
+                        strokeWidth: num(attrs["data-sw"] ?? attr("stroke-width", in: attrs), fallback: 3),
+                        fillHex: "none",
+                        start: CGPoint(x: num(attrs["data-x1"]), y: num(attrs["data-y1"])),
+                        end: CGPoint(x: num(attrs["data-x2"]), y: num(attrs["data-y2"])),
+                        bounds: .zero
+                    )
+                    shape.bounds = Geometry.computeShapeBounds(shape)
+                    elements.append(.shape(shape))
+                } else {
+                    var merged = groupAttrStack.last ?? [:]
+                    for key in Self.inheritableGroupKeys {
+                        if let val = attrs[key] {
+                            merged[key] = val
+                        }
+                    }
+                    groupAttrStack.append(merged)
+                }
                 return
             }
 
-            let id = attrs["data-id"] ?? UUID().uuidString
-            let kind = attrs["data-kind"]
-
-            if tag == "g" && kind == "arrow" {
-                inArrowGroup = true
-                var shape = ShapeElement(
-                    id: id,
-                    shape: .arrow,
-                    colorHex: attrs["data-color"] ?? "#1E293B",
-                    strokeWidth: num(attrs["data-sw"], fallback: 3),
-                    fillHex: "none",
-                    start: CGPoint(x: num(attrs["data-x1"]), y: num(attrs["data-y1"])),
-                    end: CGPoint(x: num(attrs["data-x2"]), y: num(attrs["data-y2"])),
-                    bounds: .zero
-                )
-                shape.bounds = Geometry.computeShapeBounds(shape)
-                elements.append(.shape(shape))
-                return
-            }
+            let id = attrs["data-id"] ?? ShortID.generate()
+            let kind = attr("data-kind", in: attrs)
 
             if tag == "path" {
                 let d = attrs["d"] ?? ""
@@ -286,11 +369,13 @@ enum SVGCodec {
                 if pts.isEmpty && (kind == "pen" || kind == "highlighter") {
                     pts = Geometry.extractPointsFromSmoothSVGPathD(d) ?? []
                 }
-                let opacity = num(attrs["opacity"], fallback: 1.0)
-                let isHighlighter = kind == "highlighter" || (attrs["fill"] == "none" && opacity < 0.99)
-                let width = num(attrs["data-size"] ?? attrs["stroke-width"], fallback: isHighlighter ? 18 : 4)
-                let strokeColor = attrs["stroke"]
-                let fillColor = attrs["fill"]
+                let localOpacity = attrs["opacity"] ?? attrs["stroke-opacity"]
+                let inheritedOpacity = groupAttrStack.last?["stroke-opacity"] ?? groupAttrStack.last?["opacity"]
+                let opacity = num(localOpacity ?? inheritedOpacity, fallback: 1.0)
+                let fillColor = attr("fill", in: attrs)
+                let strokeColor = attr("stroke", in: attrs)
+                let isHighlighter = kind == "highlighter" || (fillColor == "none" && opacity < 0.99)
+                let width = num(attr("data-size", in: attrs) ?? attr("stroke-width", in: attrs), fallback: isHighlighter ? 18 : 4)
                 let colorHex: String
                 if let strokeColor, strokeColor != "none" {
                     colorHex = strokeColor
@@ -319,8 +404,8 @@ enum SVGCodec {
                 var shape = ShapeElement(
                     id: id,
                     shape: .line,
-                    colorHex: attrs["stroke"] ?? "#1E293B",
-                    strokeWidth: num(attrs["stroke-width"], fallback: 3),
+                    colorHex: attr("stroke", in: attrs) ?? "#1E293B",
+                    strokeWidth: num(attr("stroke-width", in: attrs), fallback: 3),
                     fillHex: "none",
                     start: CGPoint(x: num(attrs["x1"]), y: num(attrs["y1"])),
                     end: CGPoint(x: num(attrs["x2"]), y: num(attrs["y2"])),
@@ -339,9 +424,9 @@ enum SVGCodec {
                 var shape = ShapeElement(
                     id: id,
                     shape: .rect,
-                    colorHex: attrs["stroke"] ?? "#1E293B",
-                    strokeWidth: num(attrs["stroke-width"], fallback: 3),
-                    fillHex: attrs["fill"] ?? "none",
+                    colorHex: attr("stroke", in: attrs) ?? "#1E293B",
+                    strokeWidth: num(attr("stroke-width", in: attrs), fallback: 3),
+                    fillHex: attr("fill", in: attrs) ?? "none",
                     start: CGPoint(x: x, y: y),
                     end: CGPoint(x: x + w, y: y + h),
                     bounds: .zero
@@ -359,9 +444,9 @@ enum SVGCodec {
                 var shape = ShapeElement(
                     id: id,
                     shape: .ellipse,
-                    colorHex: attrs["stroke"] ?? "#1E293B",
-                    strokeWidth: num(attrs["stroke-width"], fallback: 3),
-                    fillHex: attrs["fill"] ?? "none",
+                    colorHex: attr("stroke", in: attrs) ?? "#1E293B",
+                    strokeWidth: num(attr("stroke-width", in: attrs), fallback: 3),
+                    fillHex: attr("fill", in: attrs) ?? "none",
                     start: CGPoint(x: cx - rx, y: cy - ry),
                     end: CGPoint(x: cx + rx, y: cy + ry),
                     bounds: .zero
@@ -399,7 +484,11 @@ enum SVGCodec {
 
             if tag == "text" {
                 inTextElement = true
-                currentTextAttrs = attrs
+                var merged = groupAttrStack.last ?? [:]
+                for (k, v) in attrs {
+                    merged[k] = v
+                }
+                currentTextAttrs = merged
                 currentTspans = []
                 currentChars = ""
                 return
@@ -425,8 +514,12 @@ enum SVGCodec {
         ) {
             let tag = elementName.lowercased()
 
-            if tag == "g" && inArrowGroup {
-                inArrowGroup = false
+            if tag == "g" {
+                if arrowGroupDepth > 0 {
+                    arrowGroupDepth -= 1
+                } else if !groupAttrStack.isEmpty {
+                    groupAttrStack.removeLast()
+                }
                 return
             }
 
@@ -444,7 +537,7 @@ enum SVGCodec {
                     : currentTspans.joined(separator: "\n")
                 let fontSize = num(currentTextAttrs["font-size"], fallback: 22)
                 var textEl = TextElement(
-                    id: currentTextAttrs["data-id"] ?? UUID().uuidString,
+                    id: currentTextAttrs["data-id"] ?? ShortID.generate(),
                     text: text,
                     origin: CGPoint(x: num(currentTextAttrs["x"]), y: num(currentTextAttrs["y"])),
                     fontSize: fontSize,

@@ -392,18 +392,6 @@ struct ContentView: View {
                     .frame(width: 28, height: 30)
             }
             .disabled(current >= count - 1)
-
-            if !isReadMode {
-                Divider().frame(height: 18)
-                Button {
-                    appendAndScrollToNewPage(viewport: viewport)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.semibold))
-                        .frame(width: 28, height: 30)
-                }
-                .accessibilityLabel("Add Page")
-            }
         }
         .foregroundStyle(.primary)
         .padding(.horizontal, 8)

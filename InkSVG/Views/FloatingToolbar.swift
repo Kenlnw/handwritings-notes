@@ -109,6 +109,6 @@ struct FloatingToolbar: View {
                 .stroke(Color.primary.opacity(0.10), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.14), radius: 14, y: 5)
-        .frame(maxWidth: 780)
+        .frame(maxWidth: 840)
     }
 }

@@ -50,9 +50,9 @@ enum PaperBg: String, CaseIterable, Codable, Hashable {
 
     var paletteHexes: [String] {
         if isDark {
-            return ["#F8FAFC", "#60A5FA", "#F87171", "#4ADE80", "#C084FC", "#FBBF24"]
+            return ["#F8FAFC", "#60A5FA", "#F87171", "#4ADE80", "#FBBF24"]
         }
-        return ["#1E293B", "#2563EB", "#DC2626", "#16A34A", "#9333EA", "#D97706"]
+        return ["#1E293B", "#2563EB", "#DC2626", "#16A34A", "#D97706"]
     }
 
     var deskHex: String {

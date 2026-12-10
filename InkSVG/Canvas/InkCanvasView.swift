@@ -239,10 +239,13 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             return out
         }
         addPageButton.configuration = addConfig
+        addPageButton.bounds = CGRect(x: 0, y: 0, width: 136, height: 36)
+        addPageButton.center = .zero
         addPageButton.layer.shadowColor = UIColor.black.cgColor
         addPageButton.layer.shadowOpacity = 0.14
         addPageButton.layer.shadowRadius = 6
         addPageButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addPageButton.layer.shadowPath = UIBezierPath(roundedRect: addPageButton.bounds, cornerRadius: 18).cgPath
         addPageButton.addTarget(self, action: #selector(handleAddPageTap), for: .touchUpInside)
         addPageButton.isHidden = true
         addSubview(addPageButton)
@@ -270,21 +273,32 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private func updateAddPageButtonFrame() {
         guard pageLayout.isPaged, !isReadMode, bounds.width > 0, bounds.height > 0 else {
-            addPageButton.isHidden = true
+            if !addPageButton.isHidden {
+                addPageButton.isHidden = true
+            }
             return
         }
         let btnW: CGFloat = 136
         let btnH: CGFloat = 36
         let centerX = pageLayout.pageWidth * 0.5 * camera.zoom + camera.offset.x
         let topY = pageLayout.totalHeight * camera.zoom + camera.offset.y + 18
-        addPageButton.frame = CGRect(x: centerX - btnW * 0.5, y: topY, width: btnW, height: btnH)
-        addPageButton.isHidden = false
+        let targetFrame = CGRect(x: centerX - btnW * 0.5, y: topY, width: btnW, height: btnH)
+        guard targetFrame.intersects(bounds.insetBy(dx: -40, dy: -40)) else {
+            if !addPageButton.isHidden {
+                addPageButton.isHidden = true
+            }
+            return
+        }
+        addPageButton.transform = CGAffineTransform(translationX: centerX, y: topY + btnH * 0.5)
+        if addPageButton.isHidden {
+            addPageButton.isHidden = false
+        }
     }
 
     private func updateImagePagesMask() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if pageLayout.isPaged {
+        if pageLayout.isPaged && !imageElements.isEmpty {
             let path = CGMutablePath()
             for i in 0..<max(1, pageLayout.pageCount) {
                 path.addPath(UIBezierPath(roundedRect: pageLayout.pageRect(for: i), cornerRadius: 4).cgPath)
@@ -397,9 +411,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             backgroundColor = pageLayout.isPaged ? bgColor.deskUIColor : bgColor.uiColor
             updateAddPageButtonAppearance()
         }
-        if layoutChanged {
-            updateImagePagesMask()
-        }
+        var needsImageMaskUpdate = layoutChanged
         if cameraChanged {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -420,23 +432,35 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
             let validIDs = Set(elements.map { $0.id })
             pathCache = pathCache.filter { validIDs.contains($0.key) }
+            let hadImages = !imageElements.isEmpty
             imageElements = elements.compactMap { el in
                 if case .image(let img) = el { return img }
                 return nil
+            }
+            if hadImages != !imageElements.isEmpty {
+                needsImageMaskUpdate = true
+            }
+            if needsImageMaskUpdate {
+                updateImagePagesMask()
             }
             updateVisibleImageLayers()
             if !isLocalEcho || bgChanged || cameraChanged || layoutChanged {
                 rerenderInkLayer()
             }
             updateSelectionOverlay()
-        } else if bgChanged || selectionChanged || cameraChanged || layoutChanged {
-            if bgChanged || cameraChanged || layoutChanged {
-                rerenderInkLayer()
+        } else {
+            if needsImageMaskUpdate {
+                updateImagePagesMask()
             }
-            if cameraChanged {
-                updateVisibleImageLayers()
+            if bgChanged || selectionChanged || cameraChanged || layoutChanged {
+                if bgChanged || cameraChanged || layoutChanged {
+                    rerenderInkLayer()
+                }
+                if cameraChanged {
+                    updateVisibleImageLayers()
+                }
+                updateSelectionOverlay()
             }
-            updateSelectionOverlay()
         }
         if layoutChanged || bgChanged || cameraChanged || isReadModeChanged {
             updateAddPageButtonFrame()
@@ -563,7 +587,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 step *= 2
             }
 
-            let shadowColor = UIColor.black.withAlphaComponent(bgColor.isDark ? 0.45 : 0.10).cgColor
+            let shadowOuterCG = UIColor.black.withAlphaComponent(bgColor.isDark ? 0.22 : 0.045).cgColor
+            let shadowInnerCG = UIColor.black.withAlphaComponent(bgColor.isDark ? 0.30 : 0.065).cgColor
+            let shadowPadOuter = 4.0 / camera.zoom
+            let shadowPadInner = 1.5 / camera.zoom
+            let shadowOffsetY = 2.0 / camera.zoom
             let borderWidth = max(0.75, 1.0 / camera.zoom)
             let pageFillCG = bgColor.uiColor.cgColor
             let borderCG = bgColor.pageBorderUIColor.cgColor
@@ -573,17 +601,27 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 guard rect.intersects(viewWorld) else { continue }
                 let rounded = UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath
 
-                ctx.saveGState()
-                ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 8, color: shadowColor)
+                let outerShadowRect = rect
+                    .offsetBy(dx: 0, dy: shadowOffsetY)
+                    .insetBy(dx: -shadowPadOuter, dy: -shadowPadOuter)
+                ctx.setFillColor(shadowOuterCG)
+                ctx.addPath(UIBezierPath(roundedRect: outerShadowRect, cornerRadius: 4 + shadowPadOuter).cgPath)
+                ctx.fillPath()
+
+                let innerShadowRect = rect
+                    .offsetBy(dx: 0, dy: shadowOffsetY * 0.5)
+                    .insetBy(dx: -shadowPadInner, dy: -shadowPadInner)
+                ctx.setFillColor(shadowInnerCG)
+                ctx.addPath(UIBezierPath(roundedRect: innerShadowRect, cornerRadius: 4 + shadowPadInner).cgPath)
+                ctx.fillPath()
+
                 ctx.setFillColor(pageFillCG)
                 ctx.addPath(rounded)
                 ctx.fillPath()
-                ctx.restoreGState()
 
                 if guide != .none {
                     ctx.saveGState()
-                    ctx.addPath(rounded)
-                    ctx.clip()
+                    ctx.clip(to: rect)
                     ctx.setFillColor(guideColor)
                     ctx.setStrokeColor(guideColor)
                     ctx.setLineWidth(max(0.75, 1.0 / camera.zoom))
@@ -594,12 +632,17 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                         let r = max(1.1 / camera.zoom, 1.25)
                         let firstCol = max(0, Int(floor((vis.minX - (rect.minX + 16)) / step)))
                         let firstRow = max(0, Int(floor((vis.minY - (rect.minY + 16)) / step)))
-                        var rects: [CGRect] = []
-                        var x = rect.minX + 16 + CGFloat(firstCol) * step
+                        let startX = rect.minX + 16 + CGFloat(firstCol) * step
+                        let startY = rect.minY + 16 + CGFloat(firstRow) * step
                         let maxX = min(rect.maxX, vis.maxX + step)
                         let maxY = min(rect.maxY, vis.maxY + step)
+                        let estCols = max(0, Int(ceil((maxX - startX) / step))) + 1
+                        let estRows = max(0, Int(ceil((maxY - startY) / step))) + 1
+                        var rects: [CGRect] = []
+                        rects.reserveCapacity(estCols * estRows)
+                        var x = startX
                         while x < maxX {
-                            var y = rect.minY + 16 + CGFloat(firstRow) * step
+                            var y = startY
                             while y < maxY {
                                 rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
                                 y += step
@@ -855,8 +898,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 let pageRect = pageLayout.pageRect(for: pageIdx)
                 guard pageRect.intersects(viewWorld) else { continue }
                 ctx.saveGState()
-                ctx.addPath(UIBezierPath(roundedRect: pageRect, cornerRadius: 4).cgPath)
-                ctx.clip()
+                ctx.clip(to: pageRect)
                 for el in pageEls {
                     drawElement(ctx, el)
                 }
@@ -908,8 +950,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 ctx.scaleBy(x: inkRenderedCamera.zoom, y: inkRenderedCamera.zoom)
                 if pageLayout.isPaged {
                     let ownerIdx = PageOperations.ownerPageIndex(for: el, in: pageLayout)
-                    ctx.addPath(UIBezierPath(roundedRect: pageLayout.pageRect(for: ownerIdx), cornerRadius: 4).cgPath)
-                    ctx.clip()
+                    ctx.clip(to: pageLayout.pageRect(for: ownerIdx))
                 }
                 drawElement(ctx, el)
                 ctx.restoreGState()

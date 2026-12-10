@@ -54,6 +54,36 @@ enum PaperBg: String, CaseIterable, Codable, Hashable {
         }
         return ["#1E293B", "#2563EB", "#DC2626", "#16A34A", "#9333EA", "#D97706"]
     }
+
+    var deskHex: String {
+        switch self {
+        case .warm: return "#E5E5E0"
+        case .white: return "#E5E7EB"
+        case .charcoal: return "#0D0D0F"
+        case .midnight: return "#060A14"
+        }
+    }
+
+    var pageBorderHex: String {
+        switch self {
+        case .warm: return "#D6D3CD"
+        case .white: return "#D1D5DB"
+        case .charcoal: return "#2C2C2E"
+        case .midnight: return "#1E293B"
+        }
+    }
+
+    var guideHex: String {
+        isDark ? "#FFFFFF" : "#0F172A"
+    }
+
+    var deskUIColor: UIColor {
+        UIColor(hex: deskHex)
+    }
+
+    var pageBorderUIColor: UIColor {
+        UIColor(hex: pageBorderHex)
+    }
 }
 
 enum GuideType: String, CaseIterable, Codable, Hashable {
@@ -278,6 +308,200 @@ enum CanvasElement: Identifiable, Equatable {
             return .image(img)
         }
     }
+
+    func clonedWithNewID() -> CanvasElement {
+        let newID = ShortID.generate()
+        switch self {
+        case .stroke(let s):
+            return .stroke(StrokeElement(
+                id: newID,
+                isHighlighter: s.isHighlighter,
+                colorHex: s.colorHex,
+                width: s.width,
+                opacity: s.opacity,
+                points: s.points,
+                rawPathD: s.rawPathD,
+                bounds: s.bounds
+            ))
+        case .shape(let s):
+            return .shape(ShapeElement(
+                id: newID,
+                shape: s.shape,
+                colorHex: s.colorHex,
+                strokeWidth: s.strokeWidth,
+                fillHex: s.fillHex,
+                start: s.start,
+                end: s.end,
+                bounds: s.bounds
+            ))
+        case .text(let t):
+            return .text(TextElement(
+                id: newID,
+                text: t.text,
+                origin: t.origin,
+                fontSize: t.fontSize,
+                colorHex: t.colorHex,
+                bounds: t.bounds
+            ))
+        case .image(let img):
+            return .image(ImageElement(
+                id: newID,
+                mimeType: img.mimeType,
+                base64Data: img.base64Data,
+                frame: img.frame
+            ))
+        }
+    }
+}
+
+enum PaperMode: String, Codable, Hashable, CaseIterable {
+    case infinite
+    case paged
+}
+
+enum PagePreset: String, Codable, Hashable, CaseIterable, Identifiable {
+    case a4
+    case letter
+    case b5
+    case slide16x9
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .a4: return "A4"
+        case .letter: return "Letter"
+        case .b5: return "B5"
+        case .slide16x9: return "16:9"
+        }
+    }
+
+    var portraitSize: CGSize {
+        switch self {
+        case .a4: return CGSize(width: 794, height: 1123)
+        case .letter: return CGSize(width: 816, height: 1056)
+        case .b5: return CGSize(width: 665, height: 945)
+        case .slide16x9: return CGSize(width: 720, height: 1280)
+        }
+    }
+
+    var defaultOrientation: PageOrientation {
+        self == .slide16x9 ? .landscape : .portrait
+    }
+}
+
+enum PageOrientation: String, Codable, Hashable, CaseIterable {
+    case portrait
+    case landscape
+
+    var label: String {
+        switch self {
+        case .portrait: return "Portrait"
+        case .landscape: return "Landscape"
+        }
+    }
+}
+
+struct PageLayout: Equatable, Hashable {
+    var mode: PaperMode
+    var preset: PagePreset
+    var orientation: PageOrientation
+    var pageWidth: CGFloat
+    var pageHeight: CGFloat
+    var pageGap: CGFloat
+    var pageCount: Int
+
+    static let infinite = PageLayout(
+        mode: .infinite,
+        preset: .a4,
+        orientation: .portrait,
+        pageWidth: 794,
+        pageHeight: 1123,
+        pageGap: 48,
+        pageCount: 1
+    )
+
+    static func paged(
+        preset: PagePreset = .a4,
+        orientation: PageOrientation? = nil,
+        pageCount: Int = 1,
+        pageGap: CGFloat = 48
+    ) -> PageLayout {
+        let resolvedOrientation = orientation ?? preset.defaultOrientation
+        let base = preset.portraitSize
+        let size: CGSize = resolvedOrientation == .portrait
+            ? base
+            : CGSize(width: base.height, height: base.width)
+        return PageLayout(
+            mode: .paged,
+            preset: preset,
+            orientation: resolvedOrientation,
+            pageWidth: size.width,
+            pageHeight: size.height,
+            pageGap: max(0, pageGap),
+            pageCount: max(1, pageCount)
+        )
+    }
+
+    var isPaged: Bool {
+        mode == .paged
+    }
+
+    var stride: CGFloat {
+        pageHeight + pageGap
+    }
+
+    var totalHeight: CGFloat {
+        let count = max(1, pageCount)
+        return CGFloat(count) * pageHeight + CGFloat(max(0, count - 1)) * pageGap
+    }
+
+    var contentBounds: CGRect {
+        CGRect(x: 0, y: 0, width: pageWidth, height: totalHeight)
+    }
+
+    func pageOriginY(for index: Int) -> CGFloat {
+        CGFloat(max(0, index)) * stride
+    }
+
+    func pageRect(for index: Int) -> CGRect {
+        CGRect(x: 0, y: pageOriginY(for: index), width: pageWidth, height: pageHeight)
+    }
+
+    func pageIndex(containing point: CGPoint) -> Int? {
+        guard isPaged else { return nil }
+        guard point.x >= 0, point.x <= pageWidth, point.y >= 0 else { return nil }
+        let idx = Int(floor(point.y / max(1, stride)))
+        guard idx >= 0, idx < max(1, pageCount) else { return nil }
+        let localY = point.y - pageOriginY(for: idx)
+        guard localY >= 0, localY <= pageHeight else { return nil }
+        return idx
+    }
+
+    func nearestPageIndex(forWorldY y: CGFloat) -> Int {
+        let count = max(1, pageCount)
+        if y <= 0 { return 0 }
+        let idx = Int(floor((y + pageGap * 0.5) / max(1, stride)))
+        return min(count - 1, max(0, idx))
+    }
+
+    static func inferPresetAndOrientation(width: CGFloat, height: CGFloat) -> (PagePreset, PageOrientation) {
+        let orientation: PageOrientation = width > height ? .landscape : .portrait
+        let normW = min(width, height)
+        let normH = max(width, height)
+
+        var bestPreset: PagePreset = .a4
+        var bestDist = CGFloat.infinity
+        for candidate in PagePreset.allCases {
+            let s = candidate.portraitSize
+            let dist = abs(s.width - normW) + abs(s.height - normH)
+            if dist < bestDist {
+                bestDist = dist
+                bestPreset = candidate
+            }
+        }
+        return (bestPreset, orientation)
+    }
 }
 
 struct CameraState: Equatable {
@@ -289,8 +513,9 @@ struct NoteDocument: Equatable {
     var elements: [CanvasElement]
     var bgColor: PaperBg
     var guide: GuideType
+    var pageLayout: PageLayout = .infinite
 
-    static let empty = NoteDocument(elements: [], bgColor: .warm, guide: .dots)
+    static let empty = NoteDocument(elements: [], bgColor: .warm, guide: .dots, pageLayout: .infinite)
 }
 
 extension UIColor {

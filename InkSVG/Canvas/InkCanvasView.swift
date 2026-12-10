@@ -7,6 +7,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     @Binding var camera: CameraState
     var bgColor: PaperBg
     var guide: GuideType
+    var pageLayout: PageLayout
     var tool: ToolType
     var colorHex: String
     var strokeSize: CGFloat
@@ -15,6 +16,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     @Binding var selectedIDs: Set<String>
     var onCommitElements: ([CanvasElement]) -> Void
     var onPencilDoubleTap: () -> Void
+    var onAddPage: () -> Void
 
     func makeUIView(context: Context) -> InkCanvasUIView {
         let view = InkCanvasUIView()
@@ -30,6 +32,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
             camera: camera,
             bgColor: bgColor,
             guide: guide,
+            pageLayout: pageLayout,
             tool: tool,
             colorHex: colorHex,
             strokeSize: strokeSize,
@@ -60,6 +63,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var camera = CameraState()
     private var bgColor: PaperBg = .warm
     private var guide: GuideType = .dots
+    private var pageLayout: PageLayout = .infinite
     private var tool: ToolType = .pen
     private var colorHex: String = "#1E293B"
     private var strokeSize: CGFloat = 4.5
@@ -93,6 +97,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var activeTouches: [UITouch: CGPoint] = [:]
     private var draftElement: CanvasElement?
     private var workingElements: [CanvasElement]?
+    private var activeDrawPageIndex: Int?
     private var lassoPoints: [CGPoint] = []
     private var eraserCursor: CGPoint?
     private var pathCache: [String: (key: PathCacheKey, path: CGPath)] = [:]
@@ -132,13 +137,16 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     // paper bg -> guidesLayer -> imageContainerLayer -> inkLayer -> selectionPreviewLayer -> liveStrokeLayer -> overlays
     private let guidesLayer = CALayer()
     private let imageContainerLayer = CALayer()
+    private let imagePagesMaskLayer = CAShapeLayer()
     private let inkLayer = CALayer()
     private let selectionPreviewLayer = CALayer()
     private let liveStrokeLayer = CAShapeLayer()
+    private let liveStrokeMaskLayer = CAShapeLayer()
     private let lassoOverlayLayer = CAShapeLayer()
     private let selectionBoxLayer = CAShapeLayer()
     private let selectionHandlesLayer = CAShapeLayer()
     private let eraserCursorLayer = CAShapeLayer()
+    private let addPageButton = UIButton(type: .system)
 
     // Inline text editor
     private var textView: UITextView?
@@ -161,12 +169,17 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         isMultipleTouchEnabled = true
         isOpaque = true
         clipsToBounds = true
-        backgroundColor = bgColor.uiColor
+        backgroundColor = pageLayout.isPaged ? bgColor.deskUIColor : bgColor.uiColor
 
         guidesLayer.anchorPoint = .zero
         guidesLayer.position = .zero
         guidesLayer.contentsGravity = .resize
         layer.addSublayer(guidesLayer)
+
+        imagePagesMaskLayer.anchorPoint = .zero
+        imagePagesMaskLayer.position = .zero
+        imagePagesMaskLayer.fillColor = UIColor.black.cgColor
+        imagePagesMaskLayer.strokeColor = nil
 
         imageContainerLayer.anchorPoint = .zero
         imageContainerLayer.position = .zero
@@ -181,6 +194,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         selectionPreviewLayer.position = .zero
         selectionPreviewLayer.isHidden = true
         layer.addSublayer(selectionPreviewLayer)
+
+        liveStrokeMaskLayer.anchorPoint = .zero
+        liveStrokeMaskLayer.position = .zero
+        liveStrokeMaskLayer.fillColor = UIColor.black.cgColor
+        liveStrokeMaskLayer.strokeColor = nil
 
         liveStrokeLayer.anchorPoint = .zero
         liveStrokeLayer.position = .zero
@@ -210,11 +228,95 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         eraserCursorLayer.lineWidth = 1.5
         layer.addSublayer(eraserCursorLayer)
 
+        var addConfig = UIButton.Configuration.filled()
+        addConfig.image = UIImage(systemName: "plus")
+        addConfig.title = "Add Page"
+        addConfig.imagePadding = 6
+        addConfig.cornerStyle = .capsule
+        addConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            return out
+        }
+        addPageButton.configuration = addConfig
+        addPageButton.layer.shadowColor = UIColor.black.cgColor
+        addPageButton.layer.shadowOpacity = 0.14
+        addPageButton.layer.shadowRadius = 6
+        addPageButton.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addPageButton.addTarget(self, action: #selector(handleAddPageTap), for: .touchUpInside)
+        addPageButton.isHidden = true
+        addSubview(addPageButton)
+        updateAddPageButtonAppearance()
+
         applyCameraTransformToGPULayers()
 
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = self
         addInteraction(pencilInteraction)
+    }
+
+    @objc private func handleAddPageTap() {
+        coordinator?.parent.onAddPage()
+    }
+
+    private func updateAddPageButtonAppearance() {
+        guard var config = addPageButton.configuration else { return }
+        config.baseBackgroundColor = bgColor.isDark
+            ? UIColor(white: 0.18, alpha: 0.96)
+            : UIColor(white: 1.0, alpha: 0.96)
+        config.baseForegroundColor = bgColor.isDark ? .white : UIColor(red: 30/255, green: 41/255, blue: 59/255, alpha: 1)
+        addPageButton.configuration = config
+    }
+
+    private func updateAddPageButtonFrame() {
+        guard pageLayout.isPaged, !isReadMode, bounds.width > 0, bounds.height > 0 else {
+            addPageButton.isHidden = true
+            return
+        }
+        let btnW: CGFloat = 136
+        let btnH: CGFloat = 36
+        let centerX = pageLayout.pageWidth * 0.5 * camera.zoom + camera.offset.x
+        let topY = pageLayout.totalHeight * camera.zoom + camera.offset.y + 18
+        addPageButton.frame = CGRect(x: centerX - btnW * 0.5, y: topY, width: btnW, height: btnH)
+        addPageButton.isHidden = false
+    }
+
+    private func updateImagePagesMask() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if pageLayout.isPaged {
+            let path = CGMutablePath()
+            for i in 0..<max(1, pageLayout.pageCount) {
+                path.addPath(UIBezierPath(roundedRect: pageLayout.pageRect(for: i), cornerRadius: 4).cgPath)
+            }
+            imagePagesMaskLayer.path = path
+            imageContainerLayer.mask = imagePagesMaskLayer
+        } else {
+            imagePagesMaskLayer.path = nil
+            imageContainerLayer.mask = nil
+        }
+        CATransaction.commit()
+    }
+
+    private func setLiveStrokeMask(for pageIndex: Int?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if pageLayout.isPaged, let pageIndex {
+            liveStrokeMaskLayer.path = UIBezierPath(roundedRect: pageLayout.pageRect(for: pageIndex), cornerRadius: 4).cgPath
+            liveStrokeLayer.mask = liveStrokeMaskLayer
+        } else {
+            liveStrokeMaskLayer.path = nil
+            liveStrokeLayer.mask = nil
+        }
+        CATransaction.commit()
+    }
+
+    private func clampWorldPoint(_ pt: CGPoint, toPage index: Int, insetDx: CGFloat, insetDy: CGFloat) -> CGPoint {
+        let rect = pageLayout.pageRect(for: index).insetBy(dx: insetDx, dy: insetDy)
+        return CGPoint(
+            x: min(max(pt.x, rect.minX), rect.maxX),
+            y: min(max(pt.y, rect.minY), rect.maxY)
+        )
     }
 
     override func layoutSubviews() {
@@ -230,6 +332,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         eraserCursorLayer.contentsScale = scale
         CATransaction.commit()
         updateLiveStrokeContentsScale()
+        updateAddPageButtonFrame()
 
         guard bounds.size != lastLayoutSize else { return }
         lastLayoutSize = bounds.size
@@ -250,6 +353,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         camera: CameraState,
         bgColor: PaperBg,
         guide: GuideType,
+        pageLayout: PageLayout,
         tool: ToolType,
         colorHex: String,
         strokeSize: CGFloat,
@@ -261,6 +365,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let elementsChanged = previousElementsVersion != elementsVersion
         let bgChanged = self.bgColor != bgColor
         let guideChanged = self.guide != guide
+        let layoutChanged = self.pageLayout != pageLayout
+        let isReadModeChanged = self.isReadMode != isReadMode
         let selectionChanged = self.selectedIDs != selectedIDs
         var cameraChanged = false
 
@@ -279,6 +385,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         self.bgColor = bgColor
         self.guide = guide
+        self.pageLayout = pageLayout
         self.tool = tool
         self.colorHex = colorHex
         self.strokeSize = strokeSize
@@ -286,8 +393,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         self.isReadMode = isReadMode
         self.selectedIDs = selectedIDs
 
-        if bgChanged {
-            backgroundColor = bgColor.uiColor
+        if bgChanged || layoutChanged {
+            backgroundColor = pageLayout.isPaged ? bgColor.deskUIColor : bgColor.uiColor
+            updateAddPageButtonAppearance()
+        }
+        if layoutChanged {
+            updateImagePagesMask()
         }
         if cameraChanged {
             CATransaction.begin()
@@ -299,7 +410,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             CATransaction.commit()
             updateLiveStrokeContentsScale()
         }
-        if bgChanged || guideChanged || cameraChanged {
+        if bgChanged || guideChanged || cameraChanged || layoutChanged {
             rerenderGuidesLayer()
         }
         if elementsChanged {
@@ -314,18 +425,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 return nil
             }
             updateVisibleImageLayers()
-            if !isLocalEcho || bgChanged || cameraChanged {
+            if !isLocalEcho || bgChanged || cameraChanged || layoutChanged {
                 rerenderInkLayer()
             }
             updateSelectionOverlay()
-        } else if bgChanged || selectionChanged || cameraChanged {
-            if bgChanged || cameraChanged {
+        } else if bgChanged || selectionChanged || cameraChanged || layoutChanged {
+            if bgChanged || cameraChanged || layoutChanged {
                 rerenderInkLayer()
             }
             if cameraChanged {
                 updateVisibleImageLayers()
             }
             updateSelectionOverlay()
+        }
+        if layoutChanged || bgChanged || cameraChanged || isReadModeChanged {
+            updateAddPageButtonFrame()
         }
     }
 
@@ -385,6 +499,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         CATransaction.commit()
         applyInkCameraTransform(allowOverscanRerender: true)
         applyGuidesTransform(allowOverscanRerender: true)
+        updateAddPageButtonFrame()
     }
 
     private func positiveMod(_ a: CGFloat, _ m: CGFloat) -> CGFloat {
@@ -395,7 +510,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private func rerenderGuidesLayer() {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if guide == .none {
+        if guide == .none && !pageLayout.isPaged {
             guidesOverscanSize = .zero
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -426,91 +541,221 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         guard let ctx = guidesBitmapContext else { return }
         ctx.clear(CGRect(x: 0, y: 0, width: CGFloat(pixelW) / scale, height: CGFloat(pixelH) / scale))
 
-        var step: CGFloat = (guide == .ruled) ? 40 : 32
-        while step * camera.zoom < 14 {
-            step *= 2
-        }
-        let tileSize = step * camera.zoom
-        let startX = positiveMod(camera.offset.x - origin.x, tileSize)
-        let startY = positiveMod(camera.offset.y - origin.y, tileSize)
-        let maxX = overscanSize.width
-        let maxY = overscanSize.height
-
         let guideColor = bgColor.isDark
             ? UIColor(white: 1.0, alpha: 0.11).cgColor
             : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 0.11).cgColor
 
-        ctx.saveGState()
-        ctx.setFillColor(guideColor)
-        ctx.setStrokeColor(guideColor)
-        ctx.setLineWidth(1.0)
+        if pageLayout.isPaged {
+            ctx.saveGState()
+            ctx.translateBy(x: camera.offset.x - origin.x, y: camera.offset.y - origin.y)
+            ctx.scaleBy(x: camera.zoom, y: camera.zoom)
 
-        switch guide {
-        case .dots:
-            let r = max(1.1, 1.3 * camera.zoom)
-            if r <= 1.6 {
-                var rects: [CGRect] = []
-                let cols = Int(ceil(maxX / tileSize)) + 1
-                let rows = Int(ceil(maxY / tileSize)) + 1
-                rects.reserveCapacity(cols * rows)
-                var x = startX
-                while x <= maxX {
-                    var y = startY
-                    while y <= maxY {
-                        rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                        y += tileSize
-                    }
-                    x += tileSize
-                }
-                if !rects.isEmpty {
-                    ctx.fill(rects)
-                }
-            } else {
-                let dotsPath = CGMutablePath()
-                var x = startX
-                while x <= maxX {
-                    var y = startY
-                    while y <= maxY {
-                        dotsPath.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                        y += tileSize
-                    }
-                    x += tileSize
-                }
-                ctx.addPath(dotsPath)
+            let viewWorld = CGRect(
+                x: (origin.x - camera.offset.x) / camera.zoom,
+                y: (origin.y - camera.offset.y) / camera.zoom,
+                width: overscanSize.width / camera.zoom,
+                height: overscanSize.height / camera.zoom
+            ).insetBy(dx: -24, dy: -24)
+
+            let count = max(1, pageLayout.pageCount)
+            var step: CGFloat = (guide == .ruled) ? 40 : 32
+            while step * camera.zoom < 14 {
+                step *= 2
+            }
+
+            let shadowColor = UIColor.black.withAlphaComponent(bgColor.isDark ? 0.45 : 0.10).cgColor
+            let borderWidth = max(0.75, 1.0 / camera.zoom)
+            let pageFillCG = bgColor.uiColor.cgColor
+            let borderCG = bgColor.pageBorderUIColor.cgColor
+
+            for pageIdx in 0..<count {
+                let rect = pageLayout.pageRect(for: pageIdx)
+                guard rect.intersects(viewWorld) else { continue }
+                let rounded = UIBezierPath(roundedRect: rect, cornerRadius: 4).cgPath
+
+                ctx.saveGState()
+                ctx.setShadow(offset: CGSize(width: 0, height: 2), blur: 8, color: shadowColor)
+                ctx.setFillColor(pageFillCG)
+                ctx.addPath(rounded)
                 ctx.fillPath()
+                ctx.restoreGState()
+
+                if guide != .none {
+                    ctx.saveGState()
+                    ctx.addPath(rounded)
+                    ctx.clip()
+                    ctx.setFillColor(guideColor)
+                    ctx.setStrokeColor(guideColor)
+                    ctx.setLineWidth(max(0.75, 1.0 / camera.zoom))
+
+                    let vis = rect.intersection(viewWorld)
+                    switch guide {
+                    case .dots:
+                        let r = max(1.1 / camera.zoom, 1.25)
+                        let firstCol = max(0, Int(floor((vis.minX - (rect.minX + 16)) / step)))
+                        let firstRow = max(0, Int(floor((vis.minY - (rect.minY + 16)) / step)))
+                        var rects: [CGRect] = []
+                        var x = rect.minX + 16 + CGFloat(firstCol) * step
+                        let maxX = min(rect.maxX, vis.maxX + step)
+                        let maxY = min(rect.maxY, vis.maxY + step)
+                        while x < maxX {
+                            var y = rect.minY + 16 + CGFloat(firstRow) * step
+                            while y < maxY {
+                                rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                                y += step
+                            }
+                            x += step
+                        }
+                        if !rects.isEmpty {
+                            ctx.fill(rects)
+                        }
+
+                    case .grid:
+                        ctx.beginPath()
+                        let firstCol = max(1, Int(floor((vis.minX - rect.minX) / step)))
+                        var x = rect.minX + CGFloat(firstCol) * step
+                        let maxX = min(rect.maxX, vis.maxX + step)
+                        while x < maxX {
+                            ctx.move(to: CGPoint(x: x, y: max(rect.minY, vis.minY)))
+                            ctx.addLine(to: CGPoint(x: x, y: min(rect.maxY, vis.maxY)))
+                            x += step
+                        }
+                        let firstRow = max(1, Int(floor((vis.minY - rect.minY) / step)))
+                        var y = rect.minY + CGFloat(firstRow) * step
+                        let maxY = min(rect.maxY, vis.maxY + step)
+                        while y < maxY {
+                            ctx.move(to: CGPoint(x: max(rect.minX, vis.minX), y: y))
+                            ctx.addLine(to: CGPoint(x: min(rect.maxX, vis.maxX), y: y))
+                            y += step
+                        }
+                        ctx.strokePath()
+
+                    case .ruled:
+                        ctx.beginPath()
+                        let firstRow = max(1, Int(floor((vis.minY - rect.minY) / step)))
+                        var y = rect.minY + CGFloat(firstRow) * step
+                        let maxY = min(rect.maxY, vis.maxY + step)
+                        while y < maxY {
+                            ctx.move(to: CGPoint(x: max(rect.minX, vis.minX), y: y))
+                            ctx.addLine(to: CGPoint(x: min(rect.maxX, vis.maxX), y: y))
+                            y += step
+                        }
+                        ctx.strokePath()
+
+                    case .none:
+                        break
+                    }
+                    ctx.restoreGState()
+                }
+
+                ctx.saveGState()
+                ctx.setStrokeColor(borderCG)
+                ctx.setLineWidth(borderWidth)
+                ctx.addPath(rounded)
+                ctx.strokePath()
+                ctx.restoreGState()
+
+                if count > 1 && camera.zoom >= 0.35 {
+                    let labelFont = UIFont.monospacedDigitSystemFont(ofSize: 11 / camera.zoom, weight: .medium)
+                    let labelColor = bgColor.isDark
+                        ? UIColor(white: 1.0, alpha: 0.35)
+                        : UIColor(white: 0.0, alpha: 0.35)
+                    let labelStr = "\(pageIdx + 1) / \(count)" as NSString
+                    let attrs: [NSAttributedString.Key: Any] = [.font: labelFont, .foregroundColor: labelColor]
+                    let size = labelStr.size(withAttributes: attrs)
+                    UIGraphicsPushContext(ctx)
+                    labelStr.draw(
+                        at: CGPoint(x: rect.maxX - size.width - 4 / camera.zoom, y: rect.maxY + 4 / camera.zoom),
+                        withAttributes: attrs
+                    )
+                    UIGraphicsPopContext()
+                }
             }
 
-        case .grid:
-            ctx.beginPath()
-            var x = startX
-            while x <= maxX {
-                ctx.move(to: CGPoint(x: x, y: 0))
-                ctx.addLine(to: CGPoint(x: x, y: maxY))
-                x += tileSize
+            ctx.restoreGState()
+        } else {
+            var step: CGFloat = (guide == .ruled) ? 40 : 32
+            while step * camera.zoom < 14 {
+                step *= 2
             }
-            var y = startY
-            while y <= maxY {
-                ctx.move(to: CGPoint(x: 0, y: y))
-                ctx.addLine(to: CGPoint(x: maxX, y: y))
-                y += tileSize
-            }
-            ctx.strokePath()
+            let tileSize = step * camera.zoom
+            let startX = positiveMod(camera.offset.x - origin.x, tileSize)
+            let startY = positiveMod(camera.offset.y - origin.y, tileSize)
+            let maxX = overscanSize.width
+            let maxY = overscanSize.height
 
-        case .ruled:
-            ctx.beginPath()
-            var y = startY
-            while y <= maxY {
-                ctx.move(to: CGPoint(x: 0, y: y))
-                ctx.addLine(to: CGPoint(x: maxX, y: y))
-                y += tileSize
-            }
-            ctx.strokePath()
+            ctx.saveGState()
+            ctx.setFillColor(guideColor)
+            ctx.setStrokeColor(guideColor)
+            ctx.setLineWidth(1.0)
 
-        case .none:
-            break
+            switch guide {
+            case .dots:
+                let r = max(1.1, 1.3 * camera.zoom)
+                if r <= 1.6 {
+                    var rects: [CGRect] = []
+                    let cols = Int(ceil(maxX / tileSize)) + 1
+                    let rows = Int(ceil(maxY / tileSize)) + 1
+                    rects.reserveCapacity(cols * rows)
+                    var x = startX
+                    while x <= maxX {
+                        var y = startY
+                        while y <= maxY {
+                            rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                            y += tileSize
+                        }
+                        x += tileSize
+                    }
+                    if !rects.isEmpty {
+                        ctx.fill(rects)
+                    }
+                } else {
+                    let dotsPath = CGMutablePath()
+                    var x = startX
+                    while x <= maxX {
+                        var y = startY
+                        while y <= maxY {
+                            dotsPath.addEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                            y += tileSize
+                        }
+                        x += tileSize
+                    }
+                    ctx.addPath(dotsPath)
+                    ctx.fillPath()
+                }
+
+            case .grid:
+                ctx.beginPath()
+                var x = startX
+                while x <= maxX {
+                    ctx.move(to: CGPoint(x: x, y: 0))
+                    ctx.addLine(to: CGPoint(x: x, y: maxY))
+                    x += tileSize
+                }
+                var y = startY
+                while y <= maxY {
+                    ctx.move(to: CGPoint(x: 0, y: y))
+                    ctx.addLine(to: CGPoint(x: maxX, y: y))
+                    y += tileSize
+                }
+                ctx.strokePath()
+
+            case .ruled:
+                ctx.beginPath()
+                var y = startY
+                while y <= maxY {
+                    ctx.move(to: CGPoint(x: 0, y: y))
+                    ctx.addLine(to: CGPoint(x: maxX, y: y))
+                    y += tileSize
+                }
+                ctx.strokePath()
+
+            case .none:
+                break
+            }
+
+            ctx.restoreGState()
         }
-
-        ctx.restoreGState()
 
         let snapshot = ctx.makeImage()
         guidesOrigin = origin
@@ -529,7 +774,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     private func applyGuidesTransform(allowOverscanRerender: Bool) {
-        guard guide != .none, bounds.width > 0, bounds.height > 0,
+        guard (guide != .none || pageLayout.isPaged), bounds.width > 0, bounds.height > 0,
               guidesOverscanSize.width > 0, guidesOverscanSize.height > 0 else { return }
 
         let scale = camera.zoom / guidesRenderedCamera.zoom
@@ -593,12 +838,38 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         ).insetBy(dx: -24, dy: -24)
 
         let activeList = workingElements ?? elements
-        for el in activeList {
-            if case .image = el { continue }
-            if el.id == editingTextID { continue }
-            if hiddenInkIDs.contains(el.id) { continue }
-            guard el.bounds.intersects(viewWorld) else { continue }
-            drawElement(ctx, el)
+        if pageLayout.isPaged {
+            let count = max(1, pageLayout.pageCount)
+            var buckets = Array(repeating: [CanvasElement](), count: count)
+            for el in activeList {
+                if case .image = el { continue }
+                if el.id == editingTextID { continue }
+                if hiddenInkIDs.contains(el.id) { continue }
+                guard el.bounds.intersects(viewWorld) else { continue }
+                let ownerIdx = PageOperations.ownerPageIndex(for: el, in: pageLayout)
+                buckets[ownerIdx].append(el)
+            }
+            for pageIdx in 0..<count {
+                let pageEls = buckets[pageIdx]
+                guard !pageEls.isEmpty else { continue }
+                let pageRect = pageLayout.pageRect(for: pageIdx)
+                guard pageRect.intersects(viewWorld) else { continue }
+                ctx.saveGState()
+                ctx.addPath(UIBezierPath(roundedRect: pageRect, cornerRadius: 4).cgPath)
+                ctx.clip()
+                for el in pageEls {
+                    drawElement(ctx, el)
+                }
+                ctx.restoreGState()
+            }
+        } else {
+            for el in activeList {
+                if case .image = el { continue }
+                if el.id == editingTextID { continue }
+                if hiddenInkIDs.contains(el.id) { continue }
+                guard el.bounds.intersects(viewWorld) else { continue }
+                drawElement(ctx, el)
+            }
         }
         ctx.restoreGState()
 
@@ -635,6 +906,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 ctx.saveGState()
                 ctx.translateBy(x: inkRenderedCamera.offset.x - inkOrigin.x, y: inkRenderedCamera.offset.y - inkOrigin.y)
                 ctx.scaleBy(x: inkRenderedCamera.zoom, y: inkRenderedCamera.zoom)
+                if pageLayout.isPaged {
+                    let ownerIdx = PageOperations.ownerPageIndex(for: el, in: pageLayout)
+                    ctx.addPath(UIBezierPath(roundedRect: pageLayout.pageRect(for: ownerIdx), cornerRadius: 4).cgPath)
+                    ctx.clip()
+                }
                 drawElement(ctx, el)
                 ctx.restoreGState()
 
@@ -1231,6 +1507,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             case .drawStroke(_, let startedAt, _, _), .drawShape(_, let startedAt, _):
                 if CACurrentMediaTime() - startedAt < 0.14 {
                     draftElement = nil
+                    activeDrawPageIndex = nil
+                    setLiveStrokeMask(for: nil)
                     updateLiveStrokeLayer()
                 }
             default:
@@ -1280,6 +1558,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             }), case .text(let t) = hit {
                 beginTextEditing(id: t.id, origin: t.origin, initialText: t.text, fontSize: t.fontSize, colorHex: t.colorHex)
             } else {
+                if pageLayout.isPaged && pageLayout.pageIndex(containing: worldPt) == nil {
+                    return
+                }
                 beginTextEditing(id: nil, origin: worldPt, initialText: "", fontSize: max(18, round(strokeSize * 4.2)), colorHex: colorHex)
             }
             return
@@ -1357,6 +1638,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
 
         if tool == .pen || tool == .highlighter {
+            if pageLayout.isPaged {
+                guard let pageIdx = pageLayout.pageIndex(containing: worldPt) else { return }
+                activeDrawPageIndex = pageIdx
+                setLiveStrokeMask(for: pageIdx)
+            } else {
+                activeDrawPageIndex = nil
+                setLiveStrokeMask(for: nil)
+            }
             let isHL = (tool == .highlighter)
             let width = isHL ? strokeSize * 4.5 : strokeSize
             let opacity: CGFloat = isHL ? 0.36 : 1.0
@@ -1380,6 +1669,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
 
         if let shapeKind = tool.shapeKind {
+            if pageLayout.isPaged {
+                guard let pageIdx = pageLayout.pageIndex(containing: worldPt) else { return }
+                activeDrawPageIndex = pageIdx
+                setLiveStrokeMask(for: pageIdx)
+            } else {
+                activeDrawPageIndex = nil
+                setLiveStrokeMask(for: nil)
+            }
             var draft = ShapeElement(
                 id: ShortID.generate(),
                 shape: shapeKind,
@@ -1448,7 +1745,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let pad = draft.width * 0.75
 
             for ct in coalesced {
-                let raw = screenToWorld(ct.location(in: self))
+                var raw = screenToWorld(ct.location(in: self))
+                if pageLayout.isPaged, let pageIdx = activeDrawPageIndex {
+                    let softVert = min(pageLayout.pageGap * 0.42, 24)
+                    raw = clampWorldPoint(raw, toPage: pageIdx, insetDx: -24, insetDy: -softVert)
+                }
                 // EMA streamline smoothing so 240Hz Apple Pencil feels silky like finger strokes
                 let smoothed = CGPoint(
                     x: lastRaw.x * (1 - smoothFactor) + raw.x * smoothFactor,
@@ -1472,7 +1773,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
         case .drawShape(let targetTouch, let startedAt, var draft):
             guard touches.contains(targetTouch) else { return }
-            draft.end = screenToWorld(targetTouch.location(in: self))
+            var endPt = screenToWorld(targetTouch.location(in: self))
+            if pageLayout.isPaged, let pageIdx = activeDrawPageIndex {
+                endPt = clampWorldPoint(endPt, toPage: pageIdx, insetDx: 0, insetDy: 0)
+            }
+            draft.end = endPt
             draft.bounds = Geometry.computeShapeBounds(draft)
             draftElement = .shape(draft)
             mode = .drawShape(touch: targetTouch, startedAt: startedAt, draft: draft)
@@ -1600,6 +1905,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let hadWorking = workingElements != nil
         draftElement = nil
         workingElements = nil
+        activeDrawPageIndex = nil
+        setLiveStrokeMask(for: nil)
         lassoPoints = []
         eraserCursor = nil
         mode = .idle
@@ -1614,7 +1921,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             } else {
                 applyInkCameraTransform(allowOverscanRerender: true)
             }
-            if guide != .none {
+            if guide != .none || pageLayout.isPaged {
                 if abs(guidesRenderedCamera.zoom - camera.zoom) >= 0.0001 {
                     rerenderGuidesLayer()
                 } else {
@@ -1644,7 +1951,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 } else {
                     applyInkCameraTransform(allowOverscanRerender: true)
                 }
-                if guide != .none {
+                if guide != .none || pageLayout.isPaged {
                     if abs(guidesRenderedCamera.zoom - camera.zoom) >= 0.0001 {
                         rerenderGuidesLayer()
                     } else {
@@ -1670,6 +1977,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         case .drawStroke(let targetTouch, _, var draft, _):
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
+            activeDrawPageIndex = nil
+            setLiveStrokeMask(for: nil)
             mode = .idle
             if draft.points.count == 1, let p = draft.points.first {
                 draft.points.append(CGPoint(x: p.x + 0.2, y: p.y + 0.2))
@@ -1688,6 +1997,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         case .drawShape(let targetTouch, _, var draft):
             guard touches.contains(targetTouch) else { return }
             draftElement = nil
+            activeDrawPageIndex = nil
+            setLiveStrokeMask(for: nil)
             mode = .idle
             if hypot(draft.end.x - draft.start.x, draft.end.y - draft.start.y) >= 4 {
                 draft.bounds = Geometry.computeShapeBounds(draft)

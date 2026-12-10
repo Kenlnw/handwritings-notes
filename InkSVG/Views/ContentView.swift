@@ -18,9 +18,14 @@ struct ContentView: View {
     @State private var isReadMode: Bool = false
     @State private var selectedIDs: Set<String> = []
 
+    private struct HistorySnapshot {
+        var elements: [CanvasElement]
+        var pageLayout: PageLayout
+    }
+
     @State private var sidebarOpen: Bool = false
-    @State private var undoStack: [[CanvasElement]] = []
-    @State private var redoStack: [[CanvasElement]] = []
+    @State private var undoStack: [HistorySnapshot] = []
+    @State private var redoStack: [HistorySnapshot] = []
 
     @State private var saveTask: Task<Void, Never>?
     @State private var noteLoadGeneration: Int = 0
@@ -29,6 +34,8 @@ struct ContentView: View {
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImageFilePicker = false
+    @State private var showPageManager = false
+    @State private var exportedPDF: ShareableFile?
 
     private let maxHistory = 50
 
@@ -42,9 +49,15 @@ struct ContentView: View {
                         onSelectNote: { url in
                             openNote(at: url, viewport: geo.size)
                         },
-                        onCreateNote: { folder in
+                        onCreateNote: { folder, layout in
                             flushPendingSave()
-                            if let created = workspace.createNote(in: folder) {
+                            let initialDoc = NoteDocument(
+                                elements: [],
+                                bgColor: .warm,
+                                guide: .dots,
+                                pageLayout: layout
+                            )
+                            if let created = workspace.createNote(in: folder, initialDocument: initialDoc) {
                                 openNote(at: created, viewport: geo.size)
                             }
                         },
@@ -73,6 +86,7 @@ struct ContentView: View {
                         camera: $camera,
                         bgColor: document.bgColor,
                         guide: document.guide,
+                        pageLayout: document.pageLayout,
                         tool: tool,
                         colorHex: colorHex,
                         strokeSize: strokeSize,
@@ -83,6 +97,9 @@ struct ContentView: View {
                         onPencilDoubleTap: {
                             tool = (tool == .eraser) ? .pen : .eraser
                             showToast(tool == .eraser ? "Eraser" : "Pen")
+                        },
+                        onAddPage: {
+                            appendAndScrollToNewPage(viewport: geo.size)
                         }
                     )
                     .ignoresSafeArea()
@@ -95,6 +112,7 @@ struct ContentView: View {
                             isReadMode: $isReadMode,
                             bgColor: $document.bgColor,
                             guide: $document.guide,
+                            pageLayout: $document.pageLayout,
                             canUndo: !undoStack.isEmpty,
                             canRedo: !redoStack.isEmpty,
                             onUndo: handleUndo,
@@ -122,6 +140,24 @@ struct ContentView: View {
                                     colorHex = "#1E293B"
                                 }
                                 scheduleSave()
+                            },
+                            onLayoutChanged: { targetLayout in
+                                let next = PageOperations.changeLayout(of: document, to: targetLayout)
+                                commitDocument(
+                                    next,
+                                    toast: next.pageLayout.isPaged
+                                        ? "Paged (\(next.pageLayout.preset.label) \(next.pageLayout.orientation.label))"
+                                        : "Infinite Canvas"
+                                )
+                                if next.pageLayout.isPaged {
+                                    camera = Geometry.computeFitPageCamera(
+                                        pageRect: next.pageLayout.pageRect(for: 0),
+                                        viewportSize: geo.size
+                                    )
+                                }
+                            },
+                            onExportPDF: {
+                                exportCurrentNoteAsPDF()
                             }
                         )
                         .padding(.horizontal, 14)
@@ -161,6 +197,11 @@ struct ContentView: View {
                         Spacer()
 
                         HStack {
+                            if document.pageLayout.isPaged {
+                                pageIndicatorPill(viewport: geo.size)
+                                    .padding(.leading, 14)
+                                    .padding(.bottom, 8)
+                            }
                             Spacer()
                             zoomControls(viewport: geo.size)
                                 .padding(.trailing, 14)
@@ -202,6 +243,48 @@ struct ContentView: View {
                 ImageFilePicker { images in
                     insertImages(images, viewport: geo.size)
                 }
+            }
+            .sheet(isPresented: $showPageManager) {
+                PageManagerView(
+                    document: document,
+                    elementsVersion: elementsVersion,
+                    currentPageIndex: currentPageIndex(viewport: geo.size),
+                    isReadMode: isReadMode,
+                    onSelectPage: { idx in
+                        scrollToPage(idx, viewport: geo.size)
+                    },
+                    onAddPage: {
+                        let next = PageOperations.appendPage(to: document)
+                        let newIdx = max(0, next.pageLayout.pageCount - 1)
+                        commitDocument(next, toast: "Added Page \(newIdx + 1)")
+                        scrollToPage(newIdx, viewport: geo.size)
+                    },
+                    onInsertBefore: { idx in
+                        let next = PageOperations.insertBlankPage(at: idx, in: document)
+                        commitDocument(next, toast: "Inserted Page \(idx + 1)")
+                    },
+                    onInsertAfter: { idx in
+                        let next = PageOperations.insertBlankPage(at: idx + 1, in: document)
+                        commitDocument(next, toast: "Inserted Page \(idx + 2)")
+                    },
+                    onDuplicatePage: { idx in
+                        let next = PageOperations.duplicatePage(at: idx, in: document)
+                        commitDocument(next, toast: "Duplicated Page \(idx + 1)")
+                    },
+                    onMovePage: { from, to in
+                        let next = PageOperations.movePage(from: from, to: to, in: document)
+                        commitDocument(next, toast: "Moved Page \(from + 1) to \(to + 1)")
+                    },
+                    onDeletePage: { idx in
+                        let next = PageOperations.deletePage(at: idx, in: document)
+                        commitDocument(next, toast: "Deleted Page \(idx + 1)")
+                        let clamped = min(idx, max(0, next.pageLayout.pageCount - 1))
+                        scrollToPage(clamped, viewport: geo.size)
+                    }
+                )
+            }
+            .sheet(item: $exportedPDF) { file in
+                ActivityShareSheet(activityItems: [file.url])
             }
             .onChange(of: isReadMode) { _, reading in
                 if reading {
@@ -250,7 +333,15 @@ struct ContentView: View {
             Divider().frame(height: 18)
 
             Button {
-                camera = Geometry.computeFitCamera(elements: document.elements, viewportSize: viewport, padding: 80)
+                if document.pageLayout.isPaged {
+                    let idx = currentPageIndex(viewport: viewport)
+                    camera = Geometry.computeFitPageCamera(
+                        pageRect: document.pageLayout.pageRect(for: idx),
+                        viewportSize: viewport
+                    )
+                } else {
+                    camera = Geometry.computeFitCamera(elements: document.elements, viewportSize: viewport, padding: 80)
+                }
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
                     .font(.caption.weight(.semibold))
@@ -263,6 +354,101 @@ struct ContentView: View {
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+    }
+
+    private func pageIndicatorPill(viewport: CGSize) -> some View {
+        let count = max(1, document.pageLayout.pageCount)
+        let current = currentPageIndex(viewport: viewport)
+
+        return HStack(spacing: 4) {
+            Button {
+                scrollToPage(max(0, current - 1), viewport: viewport)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 28, height: 30)
+            }
+            .disabled(current <= 0)
+
+            Button {
+                showPageManager = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.caption)
+                    Text("Page \(current + 1) / \(count)")
+                        .font(.caption.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 6)
+                .frame(minHeight: 30)
+            }
+
+            Button {
+                scrollToPage(min(count - 1, current + 1), viewport: viewport)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .frame(width: 28, height: 30)
+            }
+            .disabled(current >= count - 1)
+
+            if !isReadMode {
+                Divider().frame(height: 18)
+                Button {
+                    appendAndScrollToNewPage(viewport: viewport)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 28, height: 30)
+                }
+                .accessibilityLabel("Add Page")
+            }
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+    }
+
+    private func currentPageIndex(viewport: CGSize) -> Int {
+        guard document.pageLayout.isPaged else { return 0 }
+        let centerY = (viewport.height * 0.5 - camera.offset.y) / max(0.05, camera.zoom)
+        return document.pageLayout.nearestPageIndex(forWorldY: centerY)
+    }
+
+    private func scrollToPage(_ index: Int, viewport: CGSize) {
+        guard document.pageLayout.isPaged else { return }
+        let clamped = min(max(0, index), max(0, document.pageLayout.pageCount - 1))
+        camera = Geometry.computeFitPageCamera(
+            pageRect: document.pageLayout.pageRect(for: clamped),
+            viewportSize: viewport
+        )
+    }
+
+    private func appendAndScrollToNewPage(viewport: CGSize) {
+        let next = PageOperations.appendPage(to: document)
+        let newIdx = max(0, next.pageLayout.pageCount - 1)
+        commitDocument(next, toast: "Page \(newIdx + 1)")
+        scrollToPage(newIdx, viewport: viewport)
+    }
+
+    private func exportCurrentNoteAsPDF() {
+        flushPendingSave()
+        let docSnapshot = document
+        let name = activeURL?.lastPathComponent ?? "Untitled"
+        Task { @MainActor in
+            let pdfURL = await Task.detached(priority: .userInitiated) {
+                PDFExporter.exportPDF(doc: docSnapshot, fileName: name)
+            }.value
+            if let pdfURL {
+                exportedPDF = ShareableFile(url: pdfURL)
+            } else {
+                showToast("Could not export PDF")
+            }
+        }
     }
 
     private func zoomAroundCenter(factor: CGFloat, viewport: CGSize) {
@@ -303,22 +489,46 @@ struct ContentView: View {
             document = loaded
             elementsVersion &+= 1
             colorHex = loaded.bgColor.defaultInkHex
-            camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+            if loaded.pageLayout.isPaged {
+                camera = Geometry.computeFitPageCamera(
+                    pageRect: loaded.pageLayout.pageRect(for: 0),
+                    viewportSize: viewport
+                )
+            } else {
+                camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+            }
         }
     }
 
     private func commitElements(_ next: [CanvasElement]) {
-        undoStack = Array(undoStack.suffix(maxHistory - 1)) + [document.elements]
+        undoStack = Array(undoStack.suffix(maxHistory - 1)) + [
+            HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout)
+        ]
         redoStack = []
         document.elements = next
         elementsVersion &+= 1
         scheduleSave()
     }
 
+    private func commitDocument(_ next: NoteDocument, toast: String? = nil) {
+        undoStack = Array(undoStack.suffix(maxHistory - 1)) + [
+            HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout)
+        ]
+        redoStack = []
+        document = next
+        elementsVersion &+= 1
+        selectedIDs = []
+        scheduleSave()
+        if let toast {
+            showToast(toast)
+        }
+    }
+
     private func handleUndo() {
         guard let prev = undoStack.popLast() else { return }
-        redoStack.append(document.elements)
-        document.elements = prev
+        redoStack.append(HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout))
+        document.elements = prev.elements
+        document.pageLayout = prev.pageLayout
         elementsVersion &+= 1
         selectedIDs = []
         scheduleSave()
@@ -326,8 +536,9 @@ struct ContentView: View {
 
     private func handleRedo() {
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(document.elements)
-        document.elements = next
+        undoStack.append(HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout))
+        document.elements = next.elements
+        document.pageLayout = next.pageLayout
         elementsVersion &+= 1
         selectedIDs = []
         scheduleSave()
@@ -407,12 +618,26 @@ struct ContentView: View {
         guard !rawImages.isEmpty else { return }
         let zoom = camera.zoom
         let offset = camera.offset
-        let maxWorldW = min(max(220, viewport.width * 0.55), 520) / zoom
-        let maxWorldH = min(max(220, viewport.height * 0.55), 520) / zoom
-        let centerWorld = CGPoint(
+        var maxWorldW = min(max(220, viewport.width * 0.55), 520) / zoom
+        var maxWorldH = min(max(220, viewport.height * 0.55), 520) / zoom
+        var centerWorld = CGPoint(
             x: (viewport.width * 0.5 - offset.x) / zoom,
             y: (viewport.height * 0.5 - offset.y) / zoom
         )
+        let targetPageRect: CGRect?
+        if document.pageLayout.isPaged {
+            let pageIdx = document.pageLayout.nearestPageIndex(forWorldY: centerWorld.y)
+            let pageRect = document.pageLayout.pageRect(for: pageIdx)
+            targetPageRect = pageRect
+            maxWorldW = min(maxWorldW, max(80, pageRect.width - 48))
+            maxWorldH = min(maxWorldH, max(80, pageRect.height - 48))
+            centerWorld = CGPoint(
+                x: min(max(centerWorld.x, pageRect.minX + 24), pageRect.maxX - 24),
+                y: min(max(centerWorld.y, pageRect.minY + 24), pageRect.maxY - 24)
+            )
+        } else {
+            targetPageRect = nil
+        }
         let stepOffset = 24 / zoom
 
         Task { @MainActor in
@@ -429,9 +654,16 @@ struct ContentView: View {
                     let worldH = pxH * fitScale
                     let shift = CGFloat(idx) * stepOffset
 
+                    var originX = centerWorld.x - worldW * 0.5 + shift
+                    var originY = centerWorld.y - worldH * 0.5 + shift
+                    if let pageRect = targetPageRect {
+                        originX = min(max(originX, pageRect.minX + 12), max(pageRect.minX + 12, pageRect.maxX - worldW - 12))
+                        originY = min(max(originY, pageRect.minY + 12), max(pageRect.minY + 12, pageRect.maxY - worldH - 12))
+                    }
+
                     let frame = CGRect(
-                        x: centerWorld.x - worldW * 0.5 + shift,
-                        y: centerWorld.y - worldH * 0.5 + shift,
+                        x: originX,
+                        y: originY,
                         width: worldW,
                         height: worldH
                     )

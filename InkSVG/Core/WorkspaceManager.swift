@@ -233,7 +233,11 @@ final class WorkspaceManager: ObservableObject {
     }
 
     @discardableResult
-    func createNote(in folderURL: URL? = nil, preferredName: String? = nil) -> URL? {
+    func createNote(
+        in folderURL: URL? = nil,
+        preferredName: String? = nil,
+        initialDocument: NoteDocument = .empty
+    ) -> URL? {
         let targetDir = folderURL ?? rootURL
         if !fm.fileExists(atPath: targetDir.path) {
             try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
@@ -253,7 +257,7 @@ final class WorkspaceManager: ObservableObject {
             targetURL = candidate
         }
 
-        writeNote(.empty, to: targetURL)
+        writeNote(initialDocument, to: targetURL)
         refreshTree()
         return targetURL
     }

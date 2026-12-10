@@ -1,0 +1,202 @@
+import SwiftUI
+import UIKit
+
+struct ShareableFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
+struct ActivityShareSheet: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+struct PageManagerView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var document: NoteDocument
+    var elementsVersion: Int
+    var currentPageIndex: Int
+    var isReadMode: Bool
+    var onSelectPage: (Int) -> Void
+    var onAddPage: () -> Void
+    var onInsertBefore: (Int) -> Void
+    var onInsertAfter: (Int) -> Void
+    var onDuplicatePage: (Int) -> Void
+    var onMovePage: (Int, Int) -> Void
+    var onDeletePage: (Int) -> Void
+
+    @State private var thumbnails: [Int: UIImage] = [:]
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 16)
+    ]
+
+    private var pageCount: Int {
+        max(1, document.pageLayout.pageCount)
+    }
+
+    private var aspectRatio: CGFloat {
+        let w = max(1, document.pageLayout.pageWidth)
+        let h = max(1, document.pageLayout.pageHeight)
+        return w / h
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(0..<pageCount, id: \.self) { idx in
+                        pageCard(index: idx)
+                    }
+                }
+                .padding(18)
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Pages (\(pageCount))")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !isReadMode {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            onAddPage()
+                        } label: {
+                            Label("Add Page", systemImage: "plus")
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") {
+                        dismiss()
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .task(id: renderKey) {
+                await regenerateThumbnails()
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var renderKey: String {
+        "\(elementsVersion)-\(pageCount)-\(document.bgColor.rawValue)-\(document.guide.rawValue)-\(Int(document.pageLayout.pageWidth))x\(Int(document.pageLayout.pageHeight))"
+    }
+
+    private func pageCard(index idx: Int) -> some View {
+        let isCurrent = idx == currentPageIndex
+        return VStack(spacing: 8) {
+            Button {
+                onSelectPage(idx)
+                dismiss()
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(document.bgColor.swiftUIColor)
+
+                    if let thumb = thumbnails[idx] {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        ProgressView()
+                            .tint(.secondary)
+                    }
+                }
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(
+                            isCurrent ? Color.accentColor : Color.primary.opacity(0.14),
+                            lineWidth: isCurrent ? 2.5 : 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.10), radius: 5, y: 2)
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                Text("Page \(idx + 1)")
+                    .font(.caption.weight(isCurrent ? .bold : .medium))
+                    .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+
+                Spacer()
+
+                if !isReadMode {
+                    Menu {
+                        Button {
+                            onInsertBefore(idx)
+                        } label: {
+                            Label("Insert Blank Before", systemImage: "plus.rectangle.on.rectangle")
+                        }
+                        Button {
+                            onInsertAfter(idx)
+                        } label: {
+                            Label("Insert Blank After", systemImage: "plus.rectangle")
+                        }
+                        Button {
+                            onDuplicatePage(idx)
+                        } label: {
+                            Label("Duplicate Page", systemImage: "plus.square.on.square")
+                        }
+
+                        if pageCount > 1 {
+                            Divider()
+                            if idx > 0 {
+                                Button {
+                                    onMovePage(idx, idx - 1)
+                                } label: {
+                                    Label("Move Earlier", systemImage: "arrow.left")
+                                }
+                            }
+                            if idx + 1 < pageCount {
+                                Button {
+                                    onMovePage(idx, idx + 1)
+                                } label: {
+                                    Label("Move Later", systemImage: "arrow.right")
+                                }
+                            }
+                            Divider()
+                            Button(role: .destructive) {
+                                onDeletePage(idx)
+                            } label: {
+                                Label("Delete Page", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28, height: 24)
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    @MainActor
+    private func regenerateThumbnails() async {
+        let docSnapshot = document
+        let count = max(1, docSnapshot.pageLayout.pageCount)
+        let generated = await Task.detached(priority: .userInitiated) {
+            var dict: [Int: UIImage] = [:]
+            dict.reserveCapacity(count)
+            for idx in 0..<count {
+                if Task.isCancelled { break }
+                dict[idx] = PDFExporter.renderPageThumbnail(doc: docSnapshot, pageIndex: idx, targetWidth: 220)
+            }
+            return dict
+        }.value
+        if !Task.isCancelled {
+            thumbnails = generated
+        }
+    }
+}

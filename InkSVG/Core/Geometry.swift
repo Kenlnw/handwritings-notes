@@ -397,6 +397,37 @@ enum Geometry {
         )
     }
 
+    static func computeFitPageCamera(
+        pageRect: CGRect,
+        viewportSize: CGSize,
+        horizontalPadding: CGFloat = 44,
+        topInset: CGFloat = 78,
+        bottomInset: CGFloat = 104
+    ) -> CameraState {
+        guard viewportSize.width > 0, viewportSize.height > 0 else {
+            return CameraState(offset: .zero, zoom: 1.0)
+        }
+        let availW = max(80, viewportSize.width - horizontalPadding * 2)
+        let availH = max(80, viewportSize.height - topInset - bottomInset)
+        let widthZoom = availW / max(1, pageRect.width)
+        let heightZoom = availH / max(1, pageRect.height)
+        let rawZoom = pageRect.width > pageRect.height
+            ? min(widthZoom, heightZoom)
+            : min(widthZoom, heightZoom * 1.35)
+        let zoom = min(1.25, max(0.25, rawZoom))
+
+        let scaledH = pageRect.height * zoom
+        let offsetX = viewportSize.width * 0.5 - pageRect.midX * zoom
+        let offsetY: CGFloat
+        if scaledH <= availH {
+            let bandCenterY = topInset + availH * 0.5
+            offsetY = bandCenterY - pageRect.midY * zoom
+        } else {
+            offsetY = topInset - pageRect.minY * zoom
+        }
+        return CameraState(offset: CGPoint(x: offsetX, y: offsetY), zoom: zoom)
+    }
+
     static func distancePointToSegment(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
         let dx = b.x - a.x
         let dy = b.y - a.y

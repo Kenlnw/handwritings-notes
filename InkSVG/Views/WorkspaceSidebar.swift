@@ -4,7 +4,7 @@ struct WorkspaceSidebar: View {
     @ObservedObject var workspace: WorkspaceManager
     var activeURL: URL?
     var onSelectNote: (URL) -> Void
-    var onCreateNote: (URL?) -> Void
+    var onCreateNote: (URL?, PageLayout) -> Void
     var onBeforeWorkspaceMutation: () -> Void
     var onRenameItem: (FileNode, String) -> Void
     var onDeleteItem: (FileNode) -> Void
@@ -75,8 +75,33 @@ struct WorkspaceSidebar: View {
             // Quick Actions + Search
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    Button {
-                        onCreateNote(nil)
+                    Menu {
+                        Button {
+                            onCreateNote(nil, .infinite)
+                        } label: {
+                            Label("Infinite Canvas", systemImage: "infinity")
+                        }
+                        Divider()
+                        Button {
+                            onCreateNote(nil, .paged(preset: .a4))
+                        } label: {
+                            Label("Paged — A4", systemImage: "doc.text")
+                        }
+                        Button {
+                            onCreateNote(nil, .paged(preset: .letter))
+                        } label: {
+                            Label("Paged — Letter", systemImage: "doc.text")
+                        }
+                        Button {
+                            onCreateNote(nil, .paged(preset: .b5))
+                        } label: {
+                            Label("Paged — B5", systemImage: "doc.text")
+                        }
+                        Button {
+                            onCreateNote(nil, .paged(preset: .slide16x9))
+                        } label: {
+                            Label("Paged — 16:9 Slide", systemImage: "rectangle.on.rectangle")
+                        }
                     } label: {
                         Label("New Note", systemImage: "square.and.pencil")
                             .font(.subheadline.weight(.semibold))
@@ -136,9 +161,9 @@ struct WorkspaceSidebar: View {
                                 expandedFolders: $expandedFolders,
                                 forceExpand: !searchText.trimmingCharacters(in: .whitespaces).isEmpty,
                                 onSelectNote: onSelectNote,
-                                onNewNoteInFolder: { folderURL in
+                                onNewNoteInFolder: { folderURL, layout in
                                     expandedFolders.insert(folderURL)
-                                    onCreateNote(folderURL)
+                                    onCreateNote(folderURL, layout)
                                 },
                                 onNewSubfolder: { folderURL in
                                     expandedFolders.insert(folderURL)
@@ -273,7 +298,7 @@ private struct TreeNodeRow: View {
     @Binding var expandedFolders: Set<URL>
     let forceExpand: Bool
     let onSelectNote: (URL) -> Void
-    let onNewNoteInFolder: (URL) -> Void
+    let onNewNoteInFolder: (URL, PageLayout) -> Void
     let onNewSubfolder: (URL) -> Void
     let onRename: (FileNode) -> Void
     let onDuplicate: (FileNode) -> Void
@@ -298,8 +323,27 @@ private struct TreeNodeRow: View {
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                     Spacer()
-                    Button {
-                        onNewNoteInFolder(node.url)
+                    Menu {
+                        Button {
+                            onNewNoteInFolder(node.url, .infinite)
+                        } label: {
+                            Label("Infinite Canvas", systemImage: "infinity")
+                        }
+                        Button {
+                            onNewNoteInFolder(node.url, .paged(preset: .a4))
+                        } label: {
+                            Label("Paged — A4", systemImage: "doc.text")
+                        }
+                        Button {
+                            onNewNoteInFolder(node.url, .paged(preset: .letter))
+                        } label: {
+                            Label("Paged — Letter", systemImage: "doc.text")
+                        }
+                        Button {
+                            onNewNoteInFolder(node.url, .paged(preset: .slide16x9))
+                        } label: {
+                            Label("Paged — 16:9 Slide", systemImage: "rectangle.on.rectangle")
+                        }
                     } label: {
                         Image(systemName: "plus")
                             .font(.caption)
@@ -320,8 +364,11 @@ private struct TreeNodeRow: View {
                     }
                 }
                 .contextMenu {
-                    Button { onNewNoteInFolder(node.url) } label: {
-                        Label("New Note Inside", systemImage: "square.and.pencil")
+                    Button { onNewNoteInFolder(node.url, .infinite) } label: {
+                        Label("New Infinite Note", systemImage: "infinity")
+                    }
+                    Button { onNewNoteInFolder(node.url, .paged(preset: .a4)) } label: {
+                        Label("New Paged Note (A4)", systemImage: "doc.text")
                     }
                     Button { onNewSubfolder(node.url) } label: {
                         Label("New Subfolder", systemImage: "folder.badge.plus")

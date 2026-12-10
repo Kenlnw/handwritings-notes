@@ -7,6 +7,7 @@ struct TopBarView: View {
     @Binding var isReadMode: Bool
     @Binding var bgColor: PaperBg
     @Binding var guide: GuideType
+    @Binding var pageLayout: PageLayout
     var canUndo: Bool
     var canRedo: Bool
     var onUndo: () -> Void
@@ -14,6 +15,8 @@ struct TopBarView: View {
     var onToggleSidebar: () -> Void
     var onRenameNote: (String) -> Void
     var onPaperChanged: () -> Void
+    var onLayoutChanged: (PageLayout) -> Void
+    var onExportPDF: () -> Void
 
     @State private var showPaperPopover = false
     @State private var showRenameAlert = false
@@ -144,6 +147,97 @@ struct TopBarView: View {
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
                 .popover(isPresented: $showPaperPopover) {
                     VStack(alignment: .leading, spacing: 12) {
+                        Text("PAPER LAYOUT")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 6) {
+                            Button {
+                                if pageLayout.isPaged {
+                                    onLayoutChanged(.infinite)
+                                }
+                            } label: {
+                                Label("Infinite", systemImage: "infinity")
+                                    .font(.caption.weight(!pageLayout.isPaged ? .bold : .regular))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(!pageLayout.isPaged ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground))
+                                    .foregroundStyle(!pageLayout.isPaged ? Color.accentColor : Color.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+
+                            Button {
+                                if !pageLayout.isPaged {
+                                    onLayoutChanged(.paged(
+                                        preset: pageLayout.preset,
+                                        orientation: pageLayout.orientation,
+                                        pageCount: 1,
+                                        pageGap: pageLayout.pageGap
+                                    ))
+                                }
+                            } label: {
+                                Label("Paged", systemImage: "doc.on.doc")
+                                    .font(.caption.weight(pageLayout.isPaged ? .bold : .regular))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 7)
+                                    .background(pageLayout.isPaged ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground))
+                                    .foregroundStyle(pageLayout.isPaged ? Color.accentColor : Color.primary)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+
+                        if pageLayout.isPaged {
+                            HStack(spacing: 6) {
+                                ForEach(PagePreset.allCases) { preset in
+                                    let selected = pageLayout.preset == preset
+                                    Button {
+                                        onLayoutChanged(.paged(
+                                            preset: preset,
+                                            orientation: preset.defaultOrientation,
+                                            pageCount: pageLayout.pageCount,
+                                            pageGap: pageLayout.pageGap
+                                        ))
+                                    } label: {
+                                        Text(preset.label)
+                                            .font(.caption.weight(selected ? .bold : .regular))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background(selected ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground))
+                                            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                }
+                            }
+
+                            HStack(spacing: 6) {
+                                ForEach(PageOrientation.allCases, id: \.self) { orient in
+                                    let selected = pageLayout.orientation == orient
+                                    Button {
+                                        onLayoutChanged(.paged(
+                                            preset: pageLayout.preset,
+                                            orientation: orient,
+                                            pageCount: pageLayout.pageCount,
+                                            pageGap: pageLayout.pageGap
+                                        ))
+                                    } label: {
+                                        Text(orient.label)
+                                            .font(.caption.weight(selected ? .bold : .regular))
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background(selected ? Color.accentColor.opacity(0.14) : Color(.secondarySystemBackground))
+                                            .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                }
+                            }
+
+                            Text("\(Int(pageLayout.pageWidth)) × \(Int(pageLayout.pageHeight)) pt • \(pageLayout.pageCount) page\(pageLayout.pageCount == 1 ? "" : "s")")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Divider()
+
                         Text("PAPER BACKGROUND (SAVED IN .SVG)")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.secondary)
@@ -193,14 +287,21 @@ struct TopBarView: View {
                         }
                     }
                     .padding(14)
-                    .frame(width: 260)
+                    .frame(width: 280)
                 }
 
                 if let activeURL {
-                    ShareLink(item: activeURL) {
+                    Menu {
+                        ShareLink(item: activeURL) {
+                            Label("Share .svg", systemImage: "doc.plaintext")
+                        }
+                        Button(action: onExportPDF) {
+                            Label("Export PDF", systemImage: "doc.richtext")
+                        }
+                    } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "square.and.arrow.up")
-                            Text("Share .svg")
+                            Text("Share")
                                 .font(.caption.weight(.semibold))
                         }
                         .padding(.horizontal, 12)

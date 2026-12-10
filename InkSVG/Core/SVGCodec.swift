@@ -58,6 +58,13 @@ enum SVGCodec {
     }
 
     static func serialize(_ doc: NoteDocument) -> String {
+        if doc.pageLayout.isPaged {
+            return serializePaged(doc)
+        }
+        return serializeInfinite(doc)
+    }
+
+    private static func serializeInfinite(_ doc: NoteDocument) -> String {
         let padding: CGFloat = 64
         let union = Geometry.mergeBounds(doc.elements)
 
@@ -84,12 +91,82 @@ enum SVGCodec {
             "  <rect data-role=\"paper\" x=\"\(fmt1(vx))\" y=\"\(fmt1(vy))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" fill=\"\(esc(doc.bgColor.rawValue))\" />"
         ]
 
+        appendElements(doc.elements, into: &lines, indent: "  ", pageOffsetY: 0)
+        lines.append("</svg>")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func serializePaged(_ doc: NoteDocument) -> String {
+        let layout = doc.pageLayout
+        let pw = layout.pageWidth
+        let ph = layout.pageHeight
+        let gap = layout.pageGap
+        let count = max(1, layout.pageCount)
+        let deskMargin: CGFloat = 32
+        let vx = -deskMargin
+        let vy = -deskMargin
+        let vw = pw + deskMargin * 2
+        let vh = layout.totalHeight + deskMargin * 2
+
+        var lines: [String] = [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<svg xmlns=\"\(svgNS)\" viewBox=\"\(fmt1(vx)) \(fmt1(vy)) \(fmt1(vw)) \(fmt1(vh))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" data-app=\"inksvg\" data-version=\"4\" data-bg=\"\(esc(doc.bgColor.rawValue))\" data-guide=\"\(esc(doc.guide.rawValue))\" data-paper-mode=\"paged\" data-page-preset=\"\(esc(layout.preset.rawValue))\" data-page-orientation=\"\(esc(layout.orientation.rawValue))\" data-page-w=\"\(fmt1(pw))\" data-page-h=\"\(fmt1(ph))\" data-page-gap=\"\(fmt1(gap))\" data-pages=\"\(count)\">",
+            "  <defs>",
+            "    <clipPath id=\"c\"><rect width=\"\(fmt1(pw))\" height=\"\(fmt1(ph))\" rx=\"4\" /></clipPath>"
+        ]
+
+        let guideHex = esc(doc.bgColor.guideHex)
+        switch doc.guide {
+        case .dots:
+            lines.append("    <pattern id=\"g\" width=\"32\" height=\"32\" patternUnits=\"userSpaceOnUse\"><circle cx=\"16\" cy=\"16\" r=\"1.2\" fill=\"\(guideHex)\" fill-opacity=\"0.16\" /></pattern>")
+        case .grid:
+            lines.append("    <pattern id=\"g\" width=\"32\" height=\"32\" patternUnits=\"userSpaceOnUse\"><path d=\"M32 0H0V32\" fill=\"none\" stroke=\"\(guideHex)\" stroke-opacity=\"0.12\" stroke-width=\"1\" /></pattern>")
+        case .ruled:
+            lines.append("    <pattern id=\"g\" width=\"40\" height=\"40\" patternUnits=\"userSpaceOnUse\"><path d=\"M0 40H40\" fill=\"none\" stroke=\"\(guideHex)\" stroke-opacity=\"0.13\" stroke-width=\"1\" /></pattern>")
+        case .none:
+            break
+        }
+
+        lines.append("    <g id=\"p\">")
+        lines.append("      <rect width=\"\(fmt1(pw))\" height=\"\(fmt1(ph))\" rx=\"4\" fill=\"\(esc(doc.bgColor.rawValue))\" stroke=\"\(esc(doc.bgColor.pageBorderHex))\" />")
+        if doc.guide != .none {
+            lines.append("      <rect width=\"\(fmt1(pw))\" height=\"\(fmt1(ph))\" rx=\"4\" fill=\"url(#g)\" />")
+        }
+        lines.append("    </g>")
+        lines.append("  </defs>")
+        lines.append("  <rect data-role=\"desk\" x=\"\(fmt1(vx))\" y=\"\(fmt1(vy))\" width=\"\(fmt1(vw))\" height=\"\(fmt1(vh))\" fill=\"\(esc(doc.bgColor.deskHex))\" />")
+
+        var buckets = Array(repeating: [CanvasElement](), count: count)
+        for el in doc.elements {
+            let idx = PageOperations.ownerPageIndex(for: el, in: layout)
+            buckets[idx].append(el)
+        }
+
+        for pageIdx in 0..<count {
+            let py = layout.pageOriginY(for: pageIdx)
+            let transformAttr = pageIdx == 0 ? "" : " transform=\"translate(0,\(fmt1(py)))\""
+            lines.append("  <g data-page=\"\(pageIdx)\"\(transformAttr) clip-path=\"url(#c)\">")
+            lines.append("    <use href=\"#p\" />")
+            appendElements(buckets[pageIdx], into: &lines, indent: "    ", pageOffsetY: py)
+            lines.append("  </g>")
+        }
+
+        lines.append("</svg>")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func appendElements(
+        _ elements: [CanvasElement],
+        into lines: inout [String],
+        indent: String,
+        pageOffsetY: CGFloat
+    ) {
         // Always serialize images first so external viewers render them behind ink & annotations
         let orderedElements: [CanvasElement] =
-            doc.elements.filter {
+            elements.filter {
                 if case .image = $0 { return true }
                 return false
-            } + doc.elements.filter {
+            } + elements.filter {
                 if case .image = $0 { return false }
                 return true
             }
@@ -107,25 +184,37 @@ enum SVGCodec {
                 let item = runStrokes[0]
                 let opacityAttr = style.opacityStr.map { " opacity=\"\($0)\"" } ?? ""
                 lines.append(
-                    "  <path data-id=\"\(esc(item.id))\" data-kind=\"\(style.kind)\" d=\"\(esc(item.d))\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
+                    "\(indent)<path data-id=\"\(esc(item.id))\" data-kind=\"\(style.kind)\" d=\"\(esc(item.d))\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
                 )
             } else {
                 let opacityAttr = style.opacityStr.map { " stroke-opacity=\"\($0)\"" } ?? ""
                 lines.append(
-                    "  <g data-kind=\"\(style.kind)\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr)>"
+                    "\(indent)<g data-kind=\"\(style.kind)\" fill=\"none\" stroke=\"\(esc(style.colorHex))\" stroke-width=\"\(style.widthStr)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr)>"
                 )
                 for item in runStrokes {
-                    lines.append("    <path data-id=\"\(esc(item.id))\" d=\"\(esc(item.d))\" />")
+                    lines.append("\(indent)  <path data-id=\"\(esc(item.id))\" d=\"\(esc(item.d))\" />")
                 }
-                lines.append("  </g>")
+                lines.append("\(indent)</g>")
             }
             runStyle = nil
             runStrokes.removeAll(keepingCapacity: true)
         }
 
-        for el in orderedElements {
+        for rawEl in orderedElements {
+            let el = pageOffsetY != 0 ? rawEl.translated(dx: 0, dy: -pageOffsetY) : rawEl
             switch el {
             case .stroke(let s):
+                if s.rawPathD != nil, s.points.isEmpty, pageOffsetY != 0 {
+                    flushStrokeRun()
+                    let d = s.rawPathD ?? ""
+                    guard !d.isEmpty else { continue }
+                    let kind = s.isHighlighter ? "highlighter" : "pen"
+                    let opacityAttr = s.opacity < 0.99 ? " opacity=\"\(fmt(s.opacity))\"" : ""
+                    lines.append(
+                        "\(indent)<path data-id=\"\(esc(s.id))\" data-kind=\"\(kind)\" d=\"\(esc(d))\" transform=\"translate(0,\(fmt1(-pageOffsetY)))\" fill=\"none\" stroke=\"\(esc(s.colorHex))\" stroke-width=\"\(fmt(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
+                    )
+                    continue
+                }
                 let d = s.rawPathD ?? Geometry.buildSmoothSVGPathD(points: s.points)
                 guard !d.isEmpty else { continue }
                 let style = StrokeStyleKey(
@@ -151,29 +240,29 @@ enum SVGCodec {
                 switch sh.shape {
                 case .line:
                     lines.append(
-                        "  <line data-id=\"\(esc(sh.id))\" data-kind=\"line\" x1=\"\(x1)\" y1=\"\(y1)\" x2=\"\(x2)\" y2=\"\(y2)\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" />"
+                        "\(indent)<line data-id=\"\(esc(sh.id))\" data-kind=\"line\" x1=\"\(x1)\" y1=\"\(y1)\" x2=\"\(x2)\" y2=\"\(y2)\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" />"
                     )
                 case .arrow:
                     let (_, headD) = Geometry.buildArrowHeadPath(from: sh.start, to: sh.end, strokeWidth: sh.strokeWidth)
                     lines.append(
-                        "  <g data-id=\"\(esc(sh.id))\" data-kind=\"arrow\" data-x1=\"\(x1)\" data-y1=\"\(y1)\" data-x2=\"\(x2)\" data-y2=\"\(y2)\" data-color=\"\(esc(sh.colorHex))\" data-sw=\"\(sw)\">"
+                        "\(indent)<g data-id=\"\(esc(sh.id))\" data-kind=\"arrow\" data-x1=\"\(x1)\" data-y1=\"\(y1)\" data-x2=\"\(x2)\" data-y2=\"\(y2)\" data-color=\"\(esc(sh.colorHex))\" data-sw=\"\(sw)\">"
                     )
                     lines.append(
-                        "    <line x1=\"\(x1)\" y1=\"\(y1)\" x2=\"\(x2)\" y2=\"\(y2)\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" />"
+                        "\(indent)  <line x1=\"\(x1)\" y1=\"\(y1)\" x2=\"\(x2)\" y2=\"\(y2)\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" />"
                     )
                     if !headD.isEmpty {
                         lines.append(
-                            "    <path d=\"\(esc(headD))\" fill=\"none\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />"
+                            "\(indent)  <path d=\"\(esc(headD))\" fill=\"none\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" stroke-linecap=\"round\" stroke-linejoin=\"round\" />"
                         )
                     }
-                    lines.append("  </g>")
+                    lines.append("\(indent)</g>")
                 case .rect:
                     let rx = fmt1(min(sh.start.x, sh.end.x))
                     let ry = fmt1(min(sh.start.y, sh.end.y))
                     let rw = fmt1(abs(sh.end.x - sh.start.x))
                     let rh = fmt1(abs(sh.end.y - sh.start.y))
                     lines.append(
-                        "  <rect data-id=\"\(esc(sh.id))\" data-kind=\"rect\" x=\"\(rx)\" y=\"\(ry)\" width=\"\(rw)\" height=\"\(rh)\" rx=\"6\" fill=\"\(esc(sh.fillHex))\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" />"
+                        "\(indent)<rect data-id=\"\(esc(sh.id))\" data-kind=\"rect\" x=\"\(rx)\" y=\"\(ry)\" width=\"\(rw)\" height=\"\(rh)\" rx=\"6\" fill=\"\(esc(sh.fillHex))\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" />"
                     )
                 case .ellipse:
                     let cx = fmt1((sh.start.x + sh.end.x) * 0.5)
@@ -181,7 +270,7 @@ enum SVGCodec {
                     let erx = fmt1(abs(sh.end.x - sh.start.x) * 0.5)
                     let ery = fmt1(abs(sh.end.y - sh.start.y) * 0.5)
                     lines.append(
-                        "  <ellipse data-id=\"\(esc(sh.id))\" data-kind=\"ellipse\" cx=\"\(cx)\" cy=\"\(cy)\" rx=\"\(erx)\" ry=\"\(ery)\" fill=\"\(esc(sh.fillHex))\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" />"
+                        "\(indent)<ellipse data-id=\"\(esc(sh.id))\" data-kind=\"ellipse\" cx=\"\(cx)\" cy=\"\(cy)\" rx=\"\(erx)\" ry=\"\(ery)\" fill=\"\(esc(sh.fillHex))\" stroke=\"\(esc(sh.colorHex))\" stroke-width=\"\(sw)\" />"
                     )
                 }
 
@@ -195,17 +284,17 @@ enum SVGCodec {
                 let textLines = t.text.components(separatedBy: "\n")
 
                 lines.append(
-                    "  <text data-id=\"\(esc(t.id))\" data-kind=\"text\" x=\"\(tx)\" y=\"\(ty)\" fill=\"\(esc(t.colorHex))\" font-size=\"\(fs)\" font-family=\"\(esc(textFontFamily))\">"
+                    "\(indent)<text data-id=\"\(esc(t.id))\" data-kind=\"text\" x=\"\(tx)\" y=\"\(ty)\" fill=\"\(esc(t.colorHex))\" font-size=\"\(fs)\" font-family=\"\(esc(textFontFamily))\">"
                 )
                 for (idx, line) in textLines.enumerated() {
                     let body = line.isEmpty ? " " : esc(line)
                     if idx == 0 {
-                        lines.append("    <tspan x=\"\(tx)\" y=\"\(firstY)\">\(body)</tspan>")
+                        lines.append("\(indent)  <tspan x=\"\(tx)\" y=\"\(firstY)\">\(body)</tspan>")
                     } else {
-                        lines.append("    <tspan x=\"\(tx)\" dy=\"\(lineHeight)\">\(body)</tspan>")
+                        lines.append("\(indent)  <tspan x=\"\(tx)\" dy=\"\(lineHeight)\">\(body)</tspan>")
                     }
                 }
-                lines.append("  </text>")
+                lines.append("\(indent)</text>")
 
             case .image(let img):
                 flushStrokeRun()
@@ -214,14 +303,12 @@ enum SVGCodec {
                 let iw = fmt1(img.frame.width)
                 let ih = fmt1(img.frame.height)
                 lines.append(
-                    "  <image data-id=\"\(esc(img.id))\" data-kind=\"image\" x=\"\(ix)\" y=\"\(iy)\" width=\"\(iw)\" height=\"\(ih)\" preserveAspectRatio=\"none\" href=\"data:\(esc(img.mimeType));base64,\(img.base64Data)\" />"
+                    "\(indent)<image data-id=\"\(esc(img.id))\" data-kind=\"image\" x=\"\(ix)\" y=\"\(iy)\" width=\"\(iw)\" height=\"\(ih)\" preserveAspectRatio=\"none\" href=\"data:\(esc(img.mimeType));base64,\(img.base64Data)\" />"
                 )
             }
         }
 
         flushStrokeRun()
-        lines.append("</svg>")
-        return lines.joined(separator: "\n")
     }
 
     static func parse(_ svgString: String) -> NoteDocument {
@@ -235,12 +322,16 @@ enum SVGCodec {
         return NoteDocument(
             elements: delegate.elements,
             bgColor: delegate.bgColor,
-            guide: delegate.guide
+            guide: delegate.guide,
+            pageLayout: delegate.pageLayout
         )
     }
 
     private final class ParserDelegate: NSObject, XMLParserDelegate {
         private static let numberRegex = try? NSRegularExpression(pattern: #"-?\d+(?:\.\d+)?"#)
+        private static let translateRegex = try? NSRegularExpression(
+            pattern: #"translate\(\s*([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?)(?:(?:\s*,\s*|\s+)([+-]?\d*\.?\d+(?:[eE][+-]?\d+)?))?\s*\)"#
+        )
         private static let inheritableGroupKeys = [
             "data-kind", "fill", "stroke", "stroke-width", "data-size",
             "opacity", "stroke-opacity", "font-size", "font-family"
@@ -249,14 +340,35 @@ enum SVGCodec {
         var elements: [CanvasElement] = []
         var bgColor: PaperBg = .warm
         var guide: GuideType = .dots
+        var pageLayout: PageLayout = .infinite
 
+        private var defsDepth = 0
         private var arrowGroupDepth = 0
         private var groupAttrStack: [[String: String]] = []
+        private var transformOffsetStack: [CGPoint] = []
         private var inTextElement = false
         private var currentTextAttrs: [String: String] = [:]
+        private var currentTextOffset: CGPoint = .zero
         private var currentTspans: [String] = []
         private var currentChars = ""
         private var inTspan = false
+
+        private var currentTransformOffset: CGPoint {
+            transformOffsetStack.last ?? .zero
+        }
+
+        private func parseTranslate(_ raw: String?) -> CGPoint {
+            guard let raw, !raw.isEmpty, let regex = Self.translateRegex else { return .zero }
+            let ns = raw as NSString
+            guard let match = regex.firstMatch(in: raw, range: NSRange(location: 0, length: ns.length)) else {
+                return .zero
+            }
+            let xRange = match.range(at: 1)
+            let yRange = match.range(at: 2)
+            let tx = (xRange.location != NSNotFound) ? (Double(ns.substring(with: xRange)) ?? 0) : 0
+            let ty = (yRange.location != NSNotFound) ? (Double(ns.substring(with: yRange)) ?? 0) : 0
+            return CGPoint(x: tx, y: ty)
+        }
 
         private func attr(_ key: String, in local: [String: String]) -> String? {
             local[key] ?? groupAttrStack.last?[key]
@@ -315,6 +427,36 @@ enum SVGCodec {
                 if let g = attrs["data-guide"], let parsed = GuideType(rawValue: g) {
                     guide = parsed
                 }
+                if attrs["data-paper-mode"] == "paged" {
+                    let pw = max(120, num(attrs["data-page-w"], fallback: 794))
+                    let ph = max(120, num(attrs["data-page-h"], fallback: 1123))
+                    let gap = max(0, num(attrs["data-page-gap"], fallback: 48))
+                    let count = max(1, Int(num(attrs["data-pages"], fallback: 1).rounded()))
+                    let inferred = PageLayout.inferPresetAndOrientation(width: pw, height: ph)
+                    let preset = attrs["data-page-preset"].flatMap(PagePreset.init(rawValue:)) ?? inferred.0
+                    let orientation = attrs["data-page-orientation"].flatMap(PageOrientation.init(rawValue:)) ?? inferred.1
+                    pageLayout = PageLayout(
+                        mode: .paged,
+                        preset: preset,
+                        orientation: orientation,
+                        pageWidth: pw,
+                        pageHeight: ph,
+                        pageGap: gap,
+                        pageCount: count
+                    )
+                }
+                return
+            }
+
+            if tag == "defs" {
+                defsDepth += 1
+                return
+            }
+            if defsDepth > 0 {
+                return
+            }
+
+            if tag == "use" || tag == "clippath" || tag == "pattern" || tag == "title" || tag == "desc" {
                 return
             }
 
@@ -331,8 +473,15 @@ enum SVGCodec {
                 }
                 return
             }
+            if attrs["data-role"] == "desk" {
+                return
+            }
 
             if tag == "g" {
+                let localT = parseTranslate(attrs["transform"])
+                let parentT = currentTransformOffset
+                let combinedT = CGPoint(x: parentT.x + localT.x, y: parentT.y + localT.y)
+
                 if attrs["data-kind"] == "arrow" {
                     arrowGroupDepth = 1
                     let id = attrs["data-id"] ?? ShortID.generate()
@@ -342,13 +491,16 @@ enum SVGCodec {
                         colorHex: attrs["data-color"] ?? attr("stroke", in: attrs) ?? "#1E293B",
                         strokeWidth: num(attrs["data-sw"] ?? attr("stroke-width", in: attrs), fallback: 3),
                         fillHex: "none",
-                        start: CGPoint(x: num(attrs["data-x1"]), y: num(attrs["data-y1"])),
-                        end: CGPoint(x: num(attrs["data-x2"]), y: num(attrs["data-y2"])),
+                        start: CGPoint(x: num(attrs["data-x1"]) + combinedT.x, y: num(attrs["data-y1"]) + combinedT.y),
+                        end: CGPoint(x: num(attrs["data-x2"]) + combinedT.x, y: num(attrs["data-y2"]) + combinedT.y),
                         bounds: .zero
                     )
                     shape.bounds = Geometry.computeShapeBounds(shape)
                     elements.append(.shape(shape))
                 } else {
+                    if pageLayout.isPaged, let pStr = attrs["data-page"], let pIdx = Int(pStr) {
+                        pageLayout.pageCount = max(pageLayout.pageCount, pIdx + 1)
+                    }
                     var merged = groupAttrStack.last ?? [:]
                     for key in Self.inheritableGroupKeys {
                         if let val = attrs[key] {
@@ -356,18 +508,24 @@ enum SVGCodec {
                         }
                     }
                     groupAttrStack.append(merged)
+                    transformOffsetStack.append(combinedT)
                 }
                 return
             }
 
             let id = attrs["data-id"] ?? ShortID.generate()
             let kind = attr("data-kind", in: attrs)
+            let localT = parseTranslate(attrs["transform"])
+            let off = CGPoint(x: currentTransformOffset.x + localT.x, y: currentTransformOffset.y + localT.y)
 
             if tag == "path" {
                 let d = attrs["d"] ?? ""
                 var pts = SVGCodec.decodePoints(attrs["data-pts"])
                 if pts.isEmpty && (kind == "pen" || kind == "highlighter") {
                     pts = Geometry.extractPointsFromSmoothSVGPathD(d) ?? []
+                }
+                if !pts.isEmpty && (off.x != 0 || off.y != 0) {
+                    pts = pts.map { CGPoint(x: $0.x + off.x, y: $0.y + off.y) }
                 }
                 let localOpacity = attrs["opacity"] ?? attrs["stroke-opacity"]
                 let inheritedOpacity = groupAttrStack.last?["stroke-opacity"] ?? groupAttrStack.last?["opacity"]
@@ -395,7 +553,12 @@ enum SVGCodec {
                     rawPathD: pts.isEmpty ? d : nil,
                     bounds: .zero
                 )
-                stroke.bounds = pts.isEmpty ? estimateRawBounds(d) : Geometry.computeStrokeBounds(stroke)
+                if pts.isEmpty {
+                    let est = estimateRawBounds(d)
+                    stroke.bounds = (off.x != 0 || off.y != 0) ? est.offsetBy(dx: off.x, dy: off.y) : est
+                } else {
+                    stroke.bounds = Geometry.computeStrokeBounds(stroke)
+                }
                 elements.append(.stroke(stroke))
                 return
             }
@@ -407,8 +570,8 @@ enum SVGCodec {
                     colorHex: attr("stroke", in: attrs) ?? "#1E293B",
                     strokeWidth: num(attr("stroke-width", in: attrs), fallback: 3),
                     fillHex: "none",
-                    start: CGPoint(x: num(attrs["x1"]), y: num(attrs["y1"])),
-                    end: CGPoint(x: num(attrs["x2"]), y: num(attrs["y2"])),
+                    start: CGPoint(x: num(attrs["x1"]) + off.x, y: num(attrs["y1"]) + off.y),
+                    end: CGPoint(x: num(attrs["x2"]) + off.x, y: num(attrs["y2"]) + off.y),
                     bounds: .zero
                 )
                 shape.bounds = Geometry.computeShapeBounds(shape)
@@ -417,8 +580,8 @@ enum SVGCodec {
             }
 
             if tag == "rect" {
-                let x = num(attrs["x"])
-                let y = num(attrs["y"])
+                let x = num(attrs["x"]) + off.x
+                let y = num(attrs["y"]) + off.y
                 let w = num(attrs["width"])
                 let h = num(attrs["height"])
                 var shape = ShapeElement(
@@ -437,8 +600,8 @@ enum SVGCodec {
             }
 
             if tag == "ellipse" {
-                let cx = num(attrs["cx"])
-                let cy = num(attrs["cy"])
+                let cx = num(attrs["cx"]) + off.x
+                let cy = num(attrs["cy"]) + off.y
                 let rx = num(attrs["rx"])
                 let ry = num(attrs["ry"])
                 var shape = ShapeElement(
@@ -465,8 +628,8 @@ enum SVGCodec {
                     let b64 = rawB64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
                         ? rawB64.components(separatedBy: .whitespacesAndNewlines).joined()
                         : rawB64
-                    let x = num(attrs["x"])
-                    let y = num(attrs["y"])
+                    let x = num(attrs["x"]) + off.x
+                    let y = num(attrs["y"]) + off.y
                     let w = num(attrs["width"])
                     let h = num(attrs["height"])
                     if !b64.isEmpty, w > 0, h > 0 {
@@ -489,6 +652,7 @@ enum SVGCodec {
                     merged[k] = v
                 }
                 currentTextAttrs = merged
+                currentTextOffset = off
                 currentTspans = []
                 currentChars = ""
                 return
@@ -514,11 +678,24 @@ enum SVGCodec {
         ) {
             let tag = elementName.lowercased()
 
+            if tag == "defs" {
+                defsDepth = max(0, defsDepth - 1)
+                return
+            }
+            if defsDepth > 0 {
+                return
+            }
+
             if tag == "g" {
                 if arrowGroupDepth > 0 {
                     arrowGroupDepth -= 1
-                } else if !groupAttrStack.isEmpty {
-                    groupAttrStack.removeLast()
+                } else {
+                    if !groupAttrStack.isEmpty {
+                        groupAttrStack.removeLast()
+                    }
+                    if !transformOffsetStack.isEmpty {
+                        transformOffsetStack.removeLast()
+                    }
                 }
                 return
             }
@@ -539,7 +716,10 @@ enum SVGCodec {
                 var textEl = TextElement(
                     id: currentTextAttrs["data-id"] ?? ShortID.generate(),
                     text: text,
-                    origin: CGPoint(x: num(currentTextAttrs["x"]), y: num(currentTextAttrs["y"])),
+                    origin: CGPoint(
+                        x: num(currentTextAttrs["x"]) + currentTextOffset.x,
+                        y: num(currentTextAttrs["y"]) + currentTextOffset.y
+                    ),
                     fontSize: fontSize,
                     colorHex: currentTextAttrs["fill"] ?? "#1E293B",
                     bounds: .zero
@@ -547,6 +727,7 @@ enum SVGCodec {
                 textEl.bounds = Geometry.computeTextBounds(textEl)
                 elements.append(.text(textEl))
                 currentTextAttrs = [:]
+                currentTextOffset = .zero
                 currentTspans = []
                 currentChars = ""
             }

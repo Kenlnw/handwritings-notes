@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct InkCanvasRepresentable: UIViewRepresentable {
+    var documentURL: URL?
     var elements: [CanvasElement]
     var elementsVersion: Int
     @Binding var camera: CameraState
@@ -27,6 +28,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
     func updateUIView(_ uiView: InkCanvasUIView, context: Context) {
         context.coordinator.parent = self
         uiView.syncFromSwiftUI(
+            documentURL: documentURL,
             elements: elements,
             elementsVersion: elementsVersion,
             camera: camera,
@@ -58,6 +60,7 @@ struct InkCanvasRepresentable: UIViewRepresentable {
 final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDelegate {
     weak var coordinator: InkCanvasRepresentable.Coordinator?
 
+    private var documentURL: URL?
     private var elements: [CanvasElement] = []
     private var elementsVersion: Int = -1
     private var camera = CameraState()
@@ -362,6 +365,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     func syncFromSwiftUI(
+        documentURL: URL?,
         elements: [CanvasElement],
         elementsVersion: Int,
         camera: CameraState,
@@ -375,6 +379,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         isReadMode: Bool,
         selectedIDs: Set<String>
     ) {
+        let documentChanged = self.documentURL?.standardizedFileURL != documentURL?.standardizedFileURL
         let previousElementsVersion = self.elementsVersion
         let elementsChanged = previousElementsVersion != elementsVersion
         let bgChanged = self.bgColor != bgColor
@@ -384,6 +389,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let selectionChanged = self.selectedIDs != selectedIDs
         var cameraChanged = false
 
+        if documentChanged {
+            discardTextEditorIfActive()
+            pendingLocalCommitCount = 0
+            draftElement = nil
+            workingElements = nil
+            activeDrawPageIndex = nil
+            mode = .idle
+            setLiveStrokeMask(for: nil)
+            updateLiveStrokeLayer()
+            clearSelectionPreview()
+        } else if isReadModeChanged && isReadMode {
+            commitTextEditorIfActive()
+        }
+
+        self.documentURL = documentURL
         self.elements = elements
         self.elementsVersion = elementsVersion
 
@@ -1405,7 +1425,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     // MARK: - Inline Text Editor
 
-    private func beginTextEditing(id: String?, origin: CGPoint, initialText: String, fontSize: CGFloat, colorHex: String) {
+    internal var isEditingText: Bool {
+        textView != nil
+    }
+
+    internal func beginTextEditing(id: String?, origin: CGPoint, initialText: String, fontSize: CGFloat, colorHex: String) {
         commitTextEditorIfActive()
 
         let tv = UITextView()
@@ -1461,7 +1485,15 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         commitTextEditorIfActive()
     }
 
-    private func commitTextEditorIfActive() {
+    internal func discardTextEditorIfActive() {
+        guard let tv = textView else { return }
+        textView = nil
+        editingTextID = nil
+        tv.resignFirstResponder()
+        tv.removeFromSuperview()
+    }
+
+    internal func commitTextEditorIfActive() {
         guard let tv = textView else { return }
         textView = nil
         let editingID = editingTextID

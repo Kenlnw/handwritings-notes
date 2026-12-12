@@ -6,10 +6,14 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var workspace = WorkspaceManager()
 
-    @State private var activeURL: URL?
+    @State private var loadState = NoteLoadState()
     @State private var document: NoteDocument = .empty
     @State private var elementsVersion: Int = 0
     @State private var camera: CameraState = CameraState()
+
+    private var activeURL: URL? {
+        loadState.activeURL
+    }
 
     @State private var tool: ToolType = .pen
     @State private var colorHex: String = "#1E293B"
@@ -28,14 +32,13 @@ struct ContentView: View {
     @State private var redoStack: [HistorySnapshot] = []
 
     @State private var saveTask: Task<Void, Never>?
-    @State private var noteLoadGeneration: Int = 0
     @State private var toastMessage: String?
 
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showImageFilePicker = false
     @State private var showPageManager = false
-    @State private var exportedPDF: ShareableFile?
+    @State private var sharedFile: ShareableFile?
 
     private let maxHistory = 50
 
@@ -70,6 +73,19 @@ struct ContentView: View {
                         onDeleteItem: { item in
                             handleSidebarDelete(item, viewport: geo.size)
                         },
+                        onSelectCustomWorkspace: { url in
+                            handleWorkspaceSwitch(viewport: geo.size) {
+                                workspace.selectCustomWorkspace(url)
+                            }
+                        },
+                        onResetToDefaultWorkspace: {
+                            handleWorkspaceSwitch(viewport: geo.size) {
+                                workspace.resetToDefaultWorkspace()
+                            }
+                        },
+                        onShareNote: { url in
+                            shareSVG(at: url)
+                        },
                         onClose: {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 sidebarOpen = false
@@ -81,6 +97,7 @@ struct ContentView: View {
 
                 ZStack {
                     InkCanvasRepresentable(
+                        documentURL: activeURL,
                         elements: document.elements,
                         elementsVersion: elementsVersion,
                         camera: $camera,
@@ -123,10 +140,10 @@ struct ContentView: View {
                                 }
                             },
                             onRenameNote: { newName in
-                                guard let activeURL else { return }
+                                guard loadState.canMutateCurrentNote(), let activeURL else { return }
                                 flushPendingSave()
                                 if let renamed = workspace.renameItem(at: activeURL, newName: newName) {
-                                    self.activeURL = renamed
+                                    loadState.updateActiveURLAfterRename(renamed)
                                     showToast("Renamed to \(renamed.lastPathComponent)")
                                 } else {
                                     showToast("Could not rename note")
@@ -154,6 +171,11 @@ struct ContentView: View {
                                         pageRect: next.pageLayout.pageRect(for: 0),
                                         viewportSize: geo.size
                                     )
+                                }
+                            },
+                            onShareSVG: {
+                                if let activeURL {
+                                    shareSVG(at: activeURL)
                                 }
                             },
                             onExportPDF: {
@@ -229,14 +251,17 @@ struct ContentView: View {
             .onChange(of: selectedPhotoItem) { _, item in
                 guard let item else { return }
                 let viewport = geo.size
+                let expectedGen = loadState.generation
+                let expectedURL = activeURL
                 Task { @MainActor in
+                    defer { selectedPhotoItem = nil }
                     if let data = try? await item.loadTransferable(type: Data.self),
                        let uiImage = UIImage(data: data) {
+                        guard loadState.canApplyAsyncEdit(expectedGeneration: expectedGen, expectedURL: expectedURL) else { return }
                         insertImage(uiImage, viewport: viewport)
-                    } else {
+                    } else if loadState.canApplyAsyncEdit(expectedGeneration: expectedGen, expectedURL: expectedURL) {
                         showToast("Could not load photo")
                     }
-                    selectedPhotoItem = nil
                 }
             }
             .sheet(isPresented: $showImageFilePicker) {
@@ -283,7 +308,7 @@ struct ContentView: View {
                     }
                 )
             }
-            .sheet(item: $exportedPDF) { file in
+            .sheet(item: $sharedFile) { file in
                 ActivityShareSheet(activityItems: [file.url])
             }
             .onChange(of: isReadMode) { _, reading in
@@ -423,8 +448,14 @@ struct ContentView: View {
         scrollToPage(newIdx, viewport: viewport)
     }
 
+    private func shareSVG(at url: URL) {
+        flushPendingSave()
+        sharedFile = ShareableFile(url: url)
+    }
+
     private func exportCurrentNoteAsPDF() {
         flushPendingSave()
+        guard loadState.canMutateCurrentNote() else { return }
         let docSnapshot = document
         let name = activeURL?.lastPathComponent ?? "Untitled"
         Task { @MainActor in
@@ -432,7 +463,7 @@ struct ContentView: View {
                 PDFExporter.exportPDF(doc: docSnapshot, fileName: name)
             }.value
             if let pdfURL {
-                exportedPDF = ShareableFile(url: pdfURL)
+                sharedFile = ShareableFile(url: pdfURL)
             } else {
                 showToast("Could not export PDF")
             }
@@ -452,7 +483,7 @@ struct ContentView: View {
     }
 
     private func loadInitialNote(viewport: CGSize) {
-        if activeURL != nil { return }
+        if activeURL != nil || loadState.isLoading { return }
         if let first = workspace.allSVGURLs().first {
             openNote(at: first, viewport: viewport)
         } else if let created = workspace.createNote(in: nil) {
@@ -462,33 +493,39 @@ struct ContentView: View {
 
     private func openNote(at url: URL, viewport: CGSize) {
         flushPendingSave()
-        noteLoadGeneration &+= 1
-        let gen = noteLoadGeneration
-        activeURL = url
-        selectedIDs = []
-        undoStack = []
-        redoStack = []
+        let gen = loadState.beginLoad()
 
         Task { @MainActor in
-            let loaded = await Task.detached(priority: .userInitiated) {
-                WorkspaceManager.readNoteOffMain(at: url)
+            let result: Result<NoteDocument, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try WorkspaceManager.readNoteOffMain(at: url)
+                }
             }.value
-            guard noteLoadGeneration == gen else { return }
-            document = loaded
-            elementsVersion &+= 1
-            colorHex = loaded.bgColor.defaultInkHex
-            if loaded.pageLayout.isPaged {
-                camera = Geometry.computeFitPageCamera(
-                    pageRect: loaded.pageLayout.pageRect(for: 0),
-                    viewportSize: viewport
-                )
-            } else {
-                camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+            guard let outcome = loadState.completeLoad(generation: gen, url: url, result: result) else { return }
+            switch outcome {
+            case .success(let loaded):
+                document = loaded
+                elementsVersion &+= 1
+                selectedIDs = []
+                undoStack = []
+                redoStack = []
+                colorHex = loaded.bgColor.defaultInkHex
+                if loaded.pageLayout.isPaged {
+                    camera = Geometry.computeFitPageCamera(
+                        pageRect: loaded.pageLayout.pageRect(for: 0),
+                        viewportSize: viewport
+                    )
+                } else {
+                    camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
+                }
+            case .failure:
+                showToast("Could not open \(url.lastPathComponent)")
             }
         }
     }
 
     private func commitElements(_ next: [CanvasElement]) {
+        guard loadState.canMutateCurrentNote() else { return }
         undoStack = Array(undoStack.suffix(maxHistory - 1)) + [
             HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout)
         ]
@@ -499,6 +536,7 @@ struct ContentView: View {
     }
 
     private func commitDocument(_ next: NoteDocument, toast: String? = nil) {
+        guard loadState.canMutateCurrentNote() else { return }
         undoStack = Array(undoStack.suffix(maxHistory - 1)) + [
             HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout)
         ]
@@ -513,7 +551,7 @@ struct ContentView: View {
     }
 
     private func handleUndo() {
-        guard let prev = undoStack.popLast() else { return }
+        guard loadState.canMutateCurrentNote(), let prev = undoStack.popLast() else { return }
         redoStack.append(HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout))
         document.elements = prev.elements
         document.pageLayout = prev.pageLayout
@@ -523,7 +561,7 @@ struct ContentView: View {
     }
 
     private func handleRedo() {
-        guard let next = redoStack.popLast() else { return }
+        guard loadState.canMutateCurrentNote(), let next = redoStack.popLast() else { return }
         undoStack.append(HistorySnapshot(elements: document.elements, pageLayout: document.pageLayout))
         document.elements = next.elements
         document.pageLayout = next.pageLayout
@@ -603,7 +641,9 @@ struct ContentView: View {
     }
 
     private func insertImages(_ rawImages: [UIImage], viewport: CGSize) {
-        guard !rawImages.isEmpty else { return }
+        guard !rawImages.isEmpty, loadState.canMutateCurrentNote() else { return }
+        let expectedGen = loadState.generation
+        let expectedURL = activeURL
         let zoom = camera.zoom
         let offset = camera.offset
         var maxWorldW = min(max(220, viewport.width * 0.55), 520) / zoom
@@ -666,6 +706,10 @@ struct ContentView: View {
                 return items
             }.value
 
+            guard loadState.canApplyAsyncEdit(expectedGeneration: expectedGen, expectedURL: expectedURL) else {
+                return
+            }
+
             guard !prepared.isEmpty else {
                 showToast("Could not process image")
                 return
@@ -689,7 +733,7 @@ struct ContentView: View {
 
     private func scheduleSave() {
         saveTask?.cancel()
-        guard let url = activeURL else { return }
+        guard loadState.canMutateCurrentNote(), let url = activeURL else { return }
         let docSnapshot = document
         saveTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -700,14 +744,41 @@ struct ContentView: View {
     }
 
     private func flushPendingSave() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         if let pendingTask = saveTask {
             pendingTask.cancel()
             saveTask = nil
-            if let url = activeURL {
+            if let url = activeURL, !loadState.isLoading {
                 workspace.writeNote(document, to: url)
+            } else {
+                workspace.waitForPendingSaves()
             }
         } else {
             workspace.waitForPendingSaves()
+        }
+    }
+
+    private func clearActiveNoteState() {
+        saveTask?.cancel()
+        saveTask = nil
+        loadState.clearActiveNote()
+        document = .empty
+        elementsVersion &+= 1
+        selectedIDs = []
+        undoStack = []
+        redoStack = []
+    }
+
+    private func handleWorkspaceSwitch(viewport: CGSize, apply: () -> Void) {
+        flushPendingSave()
+        apply()
+        if let first = workspace.allSVGURLs().first {
+            openNote(at: first, viewport: viewport)
+        } else if let created = workspace.createNote(in: nil) {
+            openNote(at: created, viewport: viewport)
+        } else {
+            clearActiveNoteState()
+            showToast("Workspace has no writable notes")
         }
     }
 
@@ -737,9 +808,9 @@ struct ContentView: View {
                 let oldBase = item.url.standardizedFileURL.path
                 let rel = String(oldActive.standardizedFileURL.path.dropFirst(oldBase.count))
                 let trimmedRel = rel.hasPrefix("/") ? String(rel.dropFirst()) : rel
-                activeURL = trimmedRel.isEmpty ? renamed : renamed.appendingPathComponent(trimmedRel)
+                loadState.updateActiveURLAfterRename(trimmedRel.isEmpty ? renamed : renamed.appendingPathComponent(trimmedRel))
             } else {
-                activeURL = renamed
+                loadState.updateActiveURLAfterRename(renamed)
             }
             showToast("Renamed to \(renamed.lastPathComponent)")
         } else if !item.isDirectory {
@@ -752,7 +823,6 @@ struct ContentView: View {
         if affected {
             saveTask?.cancel()
             saveTask = nil
-            workspace.waitForPendingSaves()
         }
         workspace.deleteItem(at: item.url)
         if affected {
@@ -761,13 +831,7 @@ struct ContentView: View {
             } else if let created = workspace.createNote(in: nil) {
                 openNote(at: created, viewport: viewport)
             } else {
-                noteLoadGeneration &+= 1
-                activeURL = nil
-                document = .empty
-                elementsVersion &+= 1
-                selectedIDs = []
-                undoStack = []
-                redoStack = []
+                clearActiveNoteState()
             }
         }
     }

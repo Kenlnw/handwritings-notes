@@ -9,6 +9,90 @@ struct FileNode: Identifiable, Hashable {
     var children: [FileNode]
 }
 
+internal final class SaveCoordinator {
+    private let queue = DispatchQueue(label: "com.inksvg.save", qos: .utility)
+    private let lock = NSLock()
+    private let writer: (NoteDocument, URL) -> Bool
+    private var pendingByURL: [URL: NoteDocument] = [:]
+    private var pendingOrder: [URL] = []
+    private var isDraining = false
+
+    init(writer: @escaping (NoteDocument, URL) -> Bool) {
+        self.writer = writer
+    }
+
+    func enqueue(_ doc: NoteDocument, to url: URL) {
+        let key = url.standardizedFileURL
+        lock.lock()
+        if pendingByURL[key] == nil {
+            pendingOrder.append(key)
+        }
+        pendingByURL[key] = doc
+        let shouldStart = !isDraining
+        if shouldStart {
+            isDraining = true
+        }
+        lock.unlock()
+
+        guard shouldStart else { return }
+        queue.async { [self] in
+            while true {
+                lock.lock()
+                var nextItem: (doc: NoteDocument, url: URL)?
+                while !pendingOrder.isEmpty {
+                    let nextURL = pendingOrder.removeFirst()
+                    if let nextDoc = pendingByURL.removeValue(forKey: nextURL) {
+                        nextItem = (nextDoc, nextURL)
+                        break
+                    }
+                }
+                guard let next = nextItem else {
+                    isDraining = false
+                    lock.unlock()
+                    return
+                }
+                lock.unlock()
+                _ = writer(next.doc, next.url)
+            }
+        }
+    }
+
+    @discardableResult
+    func writeSync(_ doc: NoteDocument, to url: URL) -> Bool {
+        let key = url.standardizedFileURL
+        lock.lock()
+        pendingByURL.removeValue(forKey: key)
+        pendingOrder.removeAll { $0 == key }
+        lock.unlock()
+        return queue.sync {
+            writer(doc, key)
+        }
+    }
+
+    func cancelPending(matching targetURL: URL, isDirectory: Bool) {
+        let targetPath = targetURL.standardizedFileURL.path
+        let prefix = targetPath.hasSuffix("/") ? targetPath : targetPath + "/"
+        lock.lock()
+        let matchingKeys = pendingByURL.keys.filter { key in
+            let path = key.path
+            if path == targetPath { return true }
+            return isDirectory && path.hasPrefix(prefix)
+        }
+        for key in matchingKeys {
+            pendingByURL.removeValue(forKey: key)
+        }
+        if !matchingKeys.isEmpty {
+            let matchingSet = Set(matchingKeys)
+            pendingOrder.removeAll { matchingSet.contains($0) }
+        }
+        lock.unlock()
+    }
+
+    func waitUntilIdle() {
+        queue.sync {}
+    }
+}
+
 @MainActor
 final class WorkspaceManager: ObservableObject {
     @Published var rootURL: URL
@@ -16,75 +100,54 @@ final class WorkspaceManager: ObservableObject {
     @Published var isCustomWorkspace: Bool = false
     @Published var tree: [FileNode] = []
 
-    private let bookmarkKey = "inksvg.workspaceBookmarkData"
+    private let userDefaults: UserDefaults
+    private let bookmarkKey: String
     private let fm = FileManager.default
-    private let saveCoordinator = SaveCoordinator()
+    private let saveCoordinator: SaveCoordinator
     private var activeSecurityURL: URL?
-
-    private final class SaveCoordinator {
-        private let queue = DispatchQueue(label: "com.inksvg.save", qos: .utility)
-        private let lock = NSLock()
-        private var pending: (doc: NoteDocument, url: URL)?
-        private var isDraining = false
-
-        func enqueue(_ doc: NoteDocument, to url: URL, write: @escaping (NoteDocument, URL) -> Void) {
-            lock.lock()
-            pending = (doc, url)
-            let shouldStart = !isDraining
-            if shouldStart {
-                isDraining = true
-            }
-            lock.unlock()
-
-            guard shouldStart else { return }
-            queue.async { [self] in
-                while true {
-                    lock.lock()
-                    guard let next = pending else {
-                        isDraining = false
-                        lock.unlock()
-                        return
-                    }
-                    pending = nil
-                    lock.unlock()
-                    write(next.doc, next.url)
-                }
-            }
-        }
-
-        func writeSync(_ doc: NoteDocument, to url: URL, write: (NoteDocument, URL) -> Void) {
-            lock.lock()
-            if pending?.url == url {
-                pending = nil
-            }
-            lock.unlock()
-            queue.sync {
-                write(doc, url)
-            }
-        }
-
-        func waitUntilIdle() {
-            queue.sync {}
-        }
-    }
 
     var defaultRootURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
 
-    init() {
-        let fallback = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        self.rootURL = fallback
-        self.workspaceName = "On My iPad / InkSVG"
+    convenience init() {
+        self.init(
+            rootURL: nil,
+            userDefaults: .standard,
+            bookmarkKey: "inksvg.workspaceBookmarkData",
+            saveCoordinator: nil,
+            autoRestore: true
+        )
+    }
 
-        if !restoreSavedWorkspace() {
-            seedWelcomeIfEmpty()
+    internal init(
+        rootURL: URL? = nil,
+        userDefaults: UserDefaults = .standard,
+        bookmarkKey: String = "inksvg.workspaceBookmarkData",
+        saveCoordinator: SaveCoordinator? = nil,
+        autoRestore: Bool = true
+    ) {
+        let fallback = rootURL ?? fm.urls(for: .documentDirectory, in: .userDomainMask).first!
+        self.userDefaults = userDefaults
+        self.bookmarkKey = bookmarkKey
+        self.saveCoordinator = saveCoordinator ?? SaveCoordinator { doc, url in
+            WorkspaceManager.writeDocumentToDisk(doc, to: url)
+        }
+        self.rootURL = fallback
+        self.workspaceName = rootURL == nil
+            ? "On My iPad / InkSVG"
+            : (fallback.lastPathComponent.isEmpty ? "Workspace" : fallback.lastPathComponent)
+
+        if autoRestore {
+            if !restoreSavedWorkspace() {
+                seedWelcomeIfEmpty()
+            }
         }
         refreshTree()
     }
 
     private func restoreSavedWorkspace() -> Bool {
-        guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else {
+        guard let data = userDefaults.data(forKey: bookmarkKey) else {
             return false
         }
         var isStale = false
@@ -94,16 +157,28 @@ final class WorkspaceManager: ObservableObject {
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
         ) else {
+            userDefaults.removeObject(forKey: bookmarkKey)
             return false
         }
 
         let accessing = url.startAccessingSecurityScopedResource()
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+        let readable = exists && ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) != nil)
+        guard readable else {
+            if accessing {
+                url.stopAccessingSecurityScopedResource()
+            }
+            userDefaults.removeObject(forKey: bookmarkKey)
+            return false
+        }
+
         if isStale, let refreshed = try? url.bookmarkData(
             options: .minimalBookmark,
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) {
-            UserDefaults.standard.set(refreshed, forKey: bookmarkKey)
+            userDefaults.set(refreshed, forKey: bookmarkKey)
         }
 
         if accessing {
@@ -128,7 +203,7 @@ final class WorkspaceManager: ObservableObject {
             includingResourceValuesForKeys: nil,
             relativeTo: nil
         ) {
-            UserDefaults.standard.set(data, forKey: bookmarkKey)
+            userDefaults.set(data, forKey: bookmarkKey)
         }
 
         rootURL = url
@@ -140,7 +215,7 @@ final class WorkspaceManager: ObservableObject {
     func resetToDefaultWorkspace() {
         activeSecurityURL?.stopAccessingSecurityScopedResource()
         activeSecurityURL = nil
-        UserDefaults.standard.removeObject(forKey: bookmarkKey)
+        userDefaults.removeObject(forKey: bookmarkKey)
         rootURL = defaultRootURL
         workspaceName = "On My iPad / InkSVG"
         isCustomWorkspace = false
@@ -196,36 +271,37 @@ final class WorkspaceManager: ObservableObject {
         return result
     }
 
-    nonisolated static func readNoteOffMain(at url: URL) -> NoteDocument {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-            return .empty
-        }
+    nonisolated static func readNoteOffMain(at url: URL) throws -> NoteDocument {
+        let text = try String(contentsOf: url, encoding: .utf8)
         return SVGCodec.parse(text)
     }
 
-    func readNote(at url: URL) -> NoteDocument {
-        Self.readNoteOffMain(at: url)
+    func readNote(at url: URL) throws -> NoteDocument {
+        try Self.readNoteOffMain(at: url)
     }
 
-    nonisolated private static func writeDocumentToDisk(_ doc: NoteDocument, to url: URL) {
+    @discardableResult
+    nonisolated internal static func writeDocumentToDisk(_ doc: NoteDocument, to url: URL) -> Bool {
         let svg = SVGCodec.serialize(doc)
         let dir = url.deletingLastPathComponent()
-        if !FileManager.default.fileExists(atPath: dir.path) {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            if !FileManager.default.fileExists(atPath: dir.path) {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            }
+            try svg.write(to: url, atomically: true, encoding: .utf8)
+            return true
+        } catch {
+            return false
         }
-        try? svg.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    func writeNote(_ doc: NoteDocument, to url: URL) {
-        saveCoordinator.writeSync(doc, to: url) { d, u in
-            Self.writeDocumentToDisk(d, to: u)
-        }
+    @discardableResult
+    func writeNote(_ doc: NoteDocument, to url: URL) -> Bool {
+        saveCoordinator.writeSync(doc, to: url)
     }
 
     func writeNoteAsync(_ doc: NoteDocument, to url: URL) {
-        saveCoordinator.enqueue(doc, to: url) { d, u in
-            Self.writeDocumentToDisk(d, to: u)
-        }
+        saveCoordinator.enqueue(doc, to: url)
     }
 
     func waitForPendingSaves() {
@@ -240,7 +316,11 @@ final class WorkspaceManager: ObservableObject {
     ) -> URL? {
         let targetDir = folderURL ?? rootURL
         if !fm.fileExists(atPath: targetDir.path) {
-            try? fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            do {
+                try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            } catch {
+                return nil
+            }
         }
 
         let targetURL: URL
@@ -257,7 +337,9 @@ final class WorkspaceManager: ObservableObject {
             targetURL = candidate
         }
 
-        writeNote(initialDocument, to: targetURL)
+        guard writeNote(initialDocument, to: targetURL) else {
+            return nil
+        }
         refreshTree()
         return targetURL
     }
@@ -275,6 +357,7 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func renameItem(at url: URL, newName: String) -> URL? {
+        saveCoordinator.waitUntilIdle()
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let clean = isDir
             ? newName.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
@@ -295,12 +378,16 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func deleteItem(at url: URL) {
+        let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        saveCoordinator.cancelPending(matching: url, isDirectory: isDir)
+        saveCoordinator.waitUntilIdle()
         try? fm.removeItem(at: url)
         refreshTree()
     }
 
     @discardableResult
     func duplicateItem(at url: URL) -> URL? {
+        saveCoordinator.waitUntilIdle()
         let dir = url.deletingLastPathComponent()
         let stem = (url.lastPathComponent as NSString).deletingPathExtension
         let copyURL = uniqueURL(in: dir, fileName: "\(stem) Copy.svg")
@@ -417,7 +504,8 @@ final class WorkspaceManager: ObservableObject {
         ]
 
         let doc = NoteDocument(elements: elements, bgColor: .warm, guide: .dots)
-        writeNote(doc, to: welcomeURL)
-        UserDefaults.standard.set(true, forKey: seededKey)
+        if writeNote(doc, to: welcomeURL) {
+            userDefaults.set(true, forKey: seededKey)
+        }
     }
 }

@@ -8,6 +8,9 @@ struct WorkspaceSidebar: View {
     var onBeforeWorkspaceMutation: () -> Void
     var onRenameItem: (FileNode, String) -> Void
     var onDeleteItem: (FileNode) -> Void
+    var onSelectCustomWorkspace: (URL) -> Void
+    var onResetToDefaultWorkspace: () -> Void
+    var onShareNote: (URL) -> Void
     var onClose: () -> Void
 
     @State private var searchText = ""
@@ -56,12 +59,8 @@ struct WorkspaceSidebar: View {
 
                     if workspace.isCustomWorkspace {
                         Button("Default") {
-                            onBeforeWorkspaceMutation()
-                            workspace.resetToDefaultWorkspace()
                             expandedFolders.removeAll()
-                            if let first = workspace.allSVGURLs().first {
-                                onSelectNote(first)
-                            }
+                            onResetToDefaultWorkspace()
                         }
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.bordered)
@@ -185,7 +184,8 @@ struct WorkspaceSidebar: View {
                                 },
                                 onDelete: { item in
                                     deleteTarget = item
-                                }
+                                },
+                                onShareNote: onShareNote
                             )
                         }
                     }
@@ -201,12 +201,8 @@ struct WorkspaceSidebar: View {
         }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker { url in
-                onBeforeWorkspaceMutation()
-                workspace.selectCustomWorkspace(url)
                 expandedFolders.removeAll()
-                if let first = workspace.allSVGURLs().first {
-                    onSelectNote(first)
-                }
+                onSelectCustomWorkspace(url)
             }
         }
         .sheet(isPresented: $showSVGImporter) {
@@ -303,6 +299,7 @@ private struct TreeNodeRow: View {
     let onRename: (FileNode) -> Void
     let onDuplicate: (FileNode) -> Void
     let onDelete: (FileNode) -> Void
+    let onShareNote: (URL) -> Void
 
     private var isExpanded: Bool {
         forceExpand || expandedFolders.contains(node.url)
@@ -395,7 +392,8 @@ private struct TreeNodeRow: View {
                                 onNewSubfolder: onNewSubfolder,
                                 onRename: onRename,
                                 onDuplicate: onDuplicate,
-                                onDelete: onDelete
+                                onDelete: onDelete,
+                                onShareNote: onShareNote
                             )
                         )
                     }
@@ -426,7 +424,7 @@ private struct TreeNodeRow: View {
                 onSelectNote(node.url)
             }
             .contextMenu {
-                ShareLink(item: node.url) {
+                Button { onShareNote(node.url) } label: {
                     Label("Share .svg", systemImage: "square.and.arrow.up")
                 }
                 Button { onDuplicate(node) } label: {

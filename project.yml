@@ -26,3 +26,28 @@ targets:
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
         GENERATE_INFOPLIST_FILE: "NO"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: "YES"
+  InkSVGTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: InkSVGTests
+    dependencies:
+      - target: InkSVG
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+schemes:
+  InkSVG:
+    build:
+      targets:
+        InkSVG: all
+        InkSVGTests: [test]
+    test:
+      targets:
+        - InkSVGTests

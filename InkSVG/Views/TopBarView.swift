@@ -16,6 +16,7 @@ struct TopBarView: View {
     var onRenameNote: (String) -> Void
     var onPaperChanged: () -> Void
     var onLayoutChanged: (PageLayout) -> Void
+    var onShareSVG: () -> Void
     var onExportPDF: () -> Void
 
     @State private var showPaperPopover = false
@@ -290,9 +291,9 @@ struct TopBarView: View {
                     .frame(width: 280)
                 }
 
-                if let activeURL {
+                if activeURL != nil {
                     Menu {
-                        ShareLink(item: activeURL) {
+                        Button(action: onShareSVG) {
                             Label("Share .svg", systemImage: "doc.plaintext")
                         }
                         Button(action: onExportPDF) {

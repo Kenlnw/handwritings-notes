@@ -705,7 +705,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             applyCameraTransformToGPULayers()
             updateLiveStrokeContentsScale()
         }
-        if bgChanged || guideChanged || cameraChanged || layoutChanged {
+        let needsInitialGuides = (!pageLayout.isPaged && guide != .none && infiniteGuideCacheKey == nil)
+            || (pageLayout.isPaged && pageCardNodes.isEmpty)
+        if documentChanged || bgChanged || guideChanged || cameraChanged || layoutChanged || needsInitialGuides {
             rerenderGuidesLayer()
         }
         if elementsChanged {

@@ -75,13 +75,14 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertTrue(WorkspaceManager.writeDocumentToDisk(makeDoc(text: "initial"), to: targetURL))
 
         let firstWriteStarted = DispatchSemaphore(value: 0)
+        let releaseGate = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var wroteVictim = false
 
         let coordinator = SaveCoordinator { doc, url in
             if url == initURL.standardizedFileURL {
                 firstWriteStarted.signal()
-                Thread.sleep(forTimeInterval: 0.15)
+                _ = releaseGate.wait(timeout: .now() + 5.0)
             } else if url == targetURL.standardizedFileURL {
                 lock.lock()
                 wroteVictim = true
@@ -102,6 +103,9 @@ final class WorkspaceManagerTests: XCTestCase {
         firstWriteStarted.wait()
 
         manager.writeNoteAsync(makeDoc(text: "edited"), to: targetURL)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+            releaseGate.signal()
+        }
         manager.deleteItem(at: targetURL)
         manager.waitForPendingSaves()
 
@@ -121,13 +125,14 @@ final class WorkspaceManagerTests: XCTestCase {
         XCTAssertTrue(WorkspaceManager.writeDocumentToDisk(makeDoc(text: "inside"), to: noteInFolder))
 
         let firstWriteStarted = DispatchSemaphore(value: 0)
+        let releaseGate = DispatchSemaphore(value: 0)
         let lock = NSLock()
         var wroteInside = false
 
         let coordinator = SaveCoordinator { doc, url in
             if url == initURL.standardizedFileURL {
                 firstWriteStarted.signal()
-                Thread.sleep(forTimeInterval: 0.15)
+                _ = releaseGate.wait(timeout: .now() + 5.0)
             } else if url == noteInFolder.standardizedFileURL {
                 lock.lock()
                 wroteInside = true
@@ -148,6 +153,9 @@ final class WorkspaceManagerTests: XCTestCase {
         firstWriteStarted.wait()
 
         manager.writeNoteAsync(makeDoc(text: "updated"), to: noteInFolder)
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.15) {
+            releaseGate.signal()
+        }
         manager.deleteItem(at: folderURL)
         manager.waitForPendingSaves()
 

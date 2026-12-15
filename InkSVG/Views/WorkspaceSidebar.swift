@@ -35,7 +35,9 @@ struct WorkspaceSidebar: View {
                         .font(.headline)
                         .lineLimit(1)
                     Spacer()
-                    Button(action: { workspace.refreshTree() }) {
+                    Button(action: {
+                        Task { await workspace.refreshTreeAsync() }
+                    }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.subheadline)
                     }
@@ -146,16 +148,17 @@ struct WorkspaceSidebar: View {
             // File Tree
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if filteredTree.isEmpty {
+                    let rows = visibleRows
+                    if rows.isEmpty {
                         Text("No .svg files in this folder yet.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(20)
                     } else {
-                        ForEach(filteredTree) { node in
+                        ForEach(rows) { row in
                             TreeNodeRow(
-                                node: node,
-                                depth: 0,
+                                node: row.node,
+                                depth: row.depth,
                                 activeURL: activeURL,
                                 expandedFolders: $expandedFolders,
                                 forceExpand: !searchText.trimmingCharacters(in: .whitespaces).isEmpty,
@@ -207,14 +210,10 @@ struct WorkspaceSidebar: View {
         }
         .sheet(isPresented: $showSVGImporter) {
             SVGImportPicker { urls in
-                var lastImported: URL?
-                for u in urls {
-                    if let imported = workspace.importSVG(from: u) {
-                        lastImported = imported
+                Task {
+                    if let lastImported = await workspace.importSVGs(from: urls) {
+                        onSelectNote(lastImported)
                     }
-                }
-                if let lastImported {
-                    onSelectNote(lastImported)
                 }
             }
         }
@@ -263,6 +262,29 @@ struct WorkspaceSidebar: View {
         }
     }
 
+    private var visibleRows: [VisibleTreeRow] {
+        let forceExpand = !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+        return Self.flattenTree(filteredTree, expandedFolders: expandedFolders, forceExpand: forceExpand)
+    }
+
+    internal static func flattenTree(
+        _ nodes: [FileNode],
+        expandedFolders: Set<URL>,
+        forceExpand: Bool
+    ) -> [VisibleTreeRow] {
+        var rows: [VisibleTreeRow] = []
+        func walk(_ list: [FileNode], depth: Int) {
+            for node in list {
+                rows.append(VisibleTreeRow(node: node, depth: depth))
+                if node.isDirectory && (forceExpand || expandedFolders.contains(node.url)) {
+                    walk(node.children, depth: depth + 1)
+                }
+            }
+        }
+        walk(nodes, depth: 0)
+        return rows
+    }
+
     private var filteredTree: [FileNode] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return workspace.tree }
@@ -287,6 +309,12 @@ struct WorkspaceSidebar: View {
     }
 }
 
+internal struct VisibleTreeRow: Identifiable {
+    var id: URL { node.url }
+    let node: FileNode
+    let depth: Int
+}
+
 private struct TreeNodeRow: View {
     let node: FileNode
     let depth: Int
@@ -307,96 +335,73 @@ private struct TreeNodeRow: View {
 
     var body: some View {
         if node.isDirectory {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12)
-                    Image(systemName: "folder.fill")
-                        .foregroundStyle(.orange)
-                        .font(.subheadline)
-                    Text(node.name)
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                    Spacer()
-                    Menu {
-                        Button {
-                            onNewNoteInFolder(node.url, .infinite)
-                        } label: {
-                            Label("Infinite Canvas", systemImage: "infinity")
-                        }
-                        Button {
-                            onNewNoteInFolder(node.url, .paged(preset: .a4))
-                        } label: {
-                            Label("Paged — A4", systemImage: "doc.text")
-                        }
-                        Button {
-                            onNewNoteInFolder(node.url, .paged(preset: .letter))
-                        } label: {
-                            Label("Paged — Letter", systemImage: "doc.text")
-                        }
-                        Button {
-                            onNewNoteInFolder(node.url, .paged(preset: .slide16x9))
-                        } label: {
-                            Label("Paged — 16:9 Slide", systemImage: "rectangle.on.rectangle")
-                        }
+            HStack(spacing: 6) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+                Image(systemName: "folder.fill")
+                    .foregroundStyle(.orange)
+                    .font(.subheadline)
+                Text(node.name)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                Spacer()
+                Menu {
+                    Button {
+                        onNewNoteInFolder(node.url, .infinite)
                     } label: {
-                        Image(systemName: "plus")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(4)
+                        Label("Infinite Canvas", systemImage: "infinity")
                     }
-                    .buttonStyle(.plain)
+                    Button {
+                        onNewNoteInFolder(node.url, .paged(preset: .a4))
+                    } label: {
+                        Label("Paged — A4", systemImage: "doc.text")
+                    }
+                    Button {
+                        onNewNoteInFolder(node.url, .paged(preset: .letter))
+                    } label: {
+                        Label("Paged — Letter", systemImage: "doc.text")
+                    }
+                    Button {
+                        onNewNoteInFolder(node.url, .paged(preset: .slide16x9))
+                    } label: {
+                        Label("Paged — 16:9 Slide", systemImage: "rectangle.on.rectangle")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(4)
                 }
-                .padding(.leading, CGFloat(depth * 14) + 6)
-                .padding(.trailing, 6)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if expandedFolders.contains(node.url) {
-                        expandedFolders.remove(node.url)
-                    } else {
-                        expandedFolders.insert(node.url)
-                    }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, CGFloat(depth * 14) + 6)
+            .padding(.trailing, 6)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if expandedFolders.contains(node.url) {
+                    expandedFolders.remove(node.url)
+                } else {
+                    expandedFolders.insert(node.url)
                 }
-                .contextMenu {
-                    Button { onNewNoteInFolder(node.url, .infinite) } label: {
-                        Label("New Infinite Note", systemImage: "infinity")
-                    }
-                    Button { onNewNoteInFolder(node.url, .paged(preset: .a4)) } label: {
-                        Label("New Paged Note (A4)", systemImage: "doc.text")
-                    }
-                    Button { onNewSubfolder(node.url) } label: {
-                        Label("New Subfolder", systemImage: "folder.badge.plus")
-                    }
-                    Button { onRename(node) } label: {
-                        Label("Rename", systemImage: "pencil")
-                    }
-                    Button(role: .destructive) { onDelete(node) } label: {
-                        Label("Delete Folder", systemImage: "trash")
-                    }
+            }
+            .contextMenu {
+                Button { onNewNoteInFolder(node.url, .infinite) } label: {
+                    Label("New Infinite Note", systemImage: "infinity")
                 }
-
-                if isExpanded {
-                    ForEach(node.children) { child in
-                        AnyView(
-                            TreeNodeRow(
-                                node: child,
-                                depth: depth + 1,
-                                activeURL: activeURL,
-                                expandedFolders: $expandedFolders,
-                                forceExpand: forceExpand,
-                                onSelectNote: onSelectNote,
-                                onNewNoteInFolder: onNewNoteInFolder,
-                                onNewSubfolder: onNewSubfolder,
-                                onRename: onRename,
-                                onDuplicate: onDuplicate,
-                                onDelete: onDelete,
-                                onShareNote: onShareNote
-                            )
-                        )
-                    }
+                Button { onNewNoteInFolder(node.url, .paged(preset: .a4)) } label: {
+                    Label("New Paged Note (A4)", systemImage: "doc.text")
+                }
+                Button { onNewSubfolder(node.url) } label: {
+                    Label("New Subfolder", systemImage: "folder.badge.plus")
+                }
+                Button { onRename(node) } label: {
+                    Label("Rename", systemImage: "pencil")
+                }
+                Button(role: .destructive) { onDelete(node) } label: {
+                    Label("Delete Folder", systemImage: "trash")
                 }
             }
         } else {

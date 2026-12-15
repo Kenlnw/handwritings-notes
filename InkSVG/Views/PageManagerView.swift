@@ -186,17 +186,36 @@ struct PageManagerView: View {
     private func regenerateThumbnails() async {
         let docSnapshot = document
         let count = max(1, docSnapshot.pageLayout.pageCount)
-        let generated = await Task.detached(priority: .userInitiated) {
-            var dict: [Int: UIImage] = [:]
-            dict.reserveCapacity(count)
-            for idx in 0..<count {
-                if Task.isCancelled { break }
-                dict[idx] = PDFExporter.renderPageThumbnail(doc: docSnapshot, pageIndex: idx, targetWidth: 220)
-            }
-            return dict
+        let startIdx = min(max(0, currentPageIndex), count - 1)
+        thumbnails = thumbnails.filter { $0.key < count }
+
+        var order: [Int] = [startIdx]
+        order.reserveCapacity(count)
+        for delta in 1..<count {
+            let right = startIdx + delta
+            if right < count { order.append(right) }
+            let left = startIdx - delta
+            if left >= 0 { order.append(left) }
+        }
+
+        let buckets = await Task.detached(priority: .userInitiated) {
+            PDFExporter.bucketElementsByPage(in: docSnapshot)
         }.value
-        if !Task.isCancelled {
-            thumbnails = generated
+        if Task.isCancelled { return }
+
+        for idx in order {
+            if Task.isCancelled { break }
+            let pageElements = idx < buckets.count ? buckets[idx] : []
+            let thumb = await Task.detached(priority: .userInitiated) {
+                PDFExporter.renderPageThumbnail(
+                    doc: docSnapshot,
+                    pageIndex: idx,
+                    targetWidth: 220,
+                    prebucketedElements: pageElements
+                )
+            }.value
+            if Task.isCancelled { break }
+            thumbnails[idx] = thumb
         }
     }
 }

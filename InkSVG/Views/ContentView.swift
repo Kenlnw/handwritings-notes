@@ -265,8 +265,8 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $showImageFilePicker) {
-                ImageFilePicker { images in
-                    insertImages(images, viewport: geo.size)
+                ImageFilePicker { urls in
+                    insertImageURLs(urls, viewport: geo.size)
                 }
             }
             .sheet(isPresented: $showPageManager) {
@@ -641,7 +641,28 @@ struct ContentView: View {
     }
 
     private func insertImages(_ rawImages: [UIImage], viewport: CGSize) {
-        guard !rawImages.isEmpty, loadState.canMutateCurrentNote() else { return }
+        guard !rawImages.isEmpty else { return }
+        insertPreparedImages(viewport: viewport) { rawImages }
+    }
+
+    private func insertImageURLs(_ urls: [URL], viewport: CGSize) {
+        guard !urls.isEmpty else { return }
+        let accessedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
+        insertPreparedImages(viewport: viewport) {
+            defer {
+                for url in accessedURLs {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            return urls.compactMap { url in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return UIImage(data: data)
+            }
+        }
+    }
+
+    private func insertPreparedImages(viewport: CGSize, loadImages: @Sendable @escaping () -> [UIImage]) {
+        guard loadState.canMutateCurrentNote() else { return }
         let expectedGen = loadState.generation
         let expectedURL = activeURL
         let zoom = camera.zoom
@@ -670,6 +691,7 @@ struct ContentView: View {
 
         Task { @MainActor in
             let prepared = await Task.detached(priority: .userInitiated) {
+                let rawImages = loadImages()
                 var items: [(element: ImageElement, preview: UIImage, pixelMax: CGFloat)] = []
                 items.reserveCapacity(rawImages.count)
 

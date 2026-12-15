@@ -539,8 +539,25 @@ enum Geometry {
         return inside
     }
 
-    static func isElementInLasso(_ el: CanvasElement, polygon: [CGPoint]) -> Bool {
+    static func polygonBounds(_ polygon: [CGPoint]) -> CGRect {
+        guard let first = polygon.first else { return .null }
+        var minX = first.x
+        var minY = first.y
+        var maxX = first.x
+        var maxY = first.y
+        for p in polygon.dropFirst() {
+            if p.x < minX { minX = p.x }
+            if p.y < minY { minY = p.y }
+            if p.x > maxX { maxX = p.x }
+            if p.y > maxY { maxY = p.y }
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    static func isElementInLasso(_ el: CanvasElement, polygon: [CGPoint], polygonBounds: CGRect? = nil) -> Bool {
         guard polygon.count >= 3 else { return false }
+        let polyBox = polygonBounds ?? Self.polygonBounds(polygon)
+        guard el.bounds.intersects(polyBox) else { return false }
         if case .stroke(let s) = el, !s.points.isEmpty {
             let step = max(1, s.points.count / 20)
             var sampled = 0

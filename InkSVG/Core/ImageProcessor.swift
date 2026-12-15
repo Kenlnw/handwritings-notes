@@ -97,10 +97,7 @@ enum ImageProcessor {
     }
 
     static func decodeThumbnail(base64: String, maxPixelSize: Int) -> UIImage? {
-        let cleaned = base64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
-            ? base64.components(separatedBy: .whitespacesAndNewlines).joined()
-            : base64
-        guard let data = Data(base64Encoded: cleaned) else { return nil }
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { return nil }
 
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
             let options: [CFString: Any] = [
@@ -119,10 +116,7 @@ enum ImageProcessor {
     }
 
     static func decode(base64: String) -> UIImage? {
-        let cleaned = base64.rangeOfCharacter(from: .whitespacesAndNewlines) != nil
-            ? base64.components(separatedBy: .whitespacesAndNewlines).joined()
-            : base64
-        guard let data = Data(base64Encoded: cleaned),
+        guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
               let img = UIImage(data: data) else { return nil }
         return img.preparingForDisplay() ?? img
     }

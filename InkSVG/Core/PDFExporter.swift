@@ -96,7 +96,23 @@ enum PDFExporter {
         }
     }
 
-    static func renderPageThumbnail(doc: NoteDocument, pageIndex: Int, targetWidth: CGFloat = 220) -> UIImage {
+    static func bucketElementsByPage(in doc: NoteDocument) -> [[CanvasElement]] {
+        guard doc.pageLayout.isPaged else { return [doc.elements] }
+        let count = max(1, doc.pageLayout.pageCount)
+        var buckets = Array(repeating: [CanvasElement](), count: count)
+        for el in doc.elements {
+            let idx = PageOperations.ownerPageIndex(for: el, in: doc.pageLayout)
+            buckets[idx].append(el)
+        }
+        return buckets
+    }
+
+    static func renderPageThumbnail(
+        doc: NoteDocument,
+        pageIndex: Int,
+        targetWidth: CGFloat = 220,
+        prebucketedElements: [CanvasElement]? = nil
+    ) -> UIImage {
         let layout = doc.pageLayout
         let pw = max(1, layout.pageWidth)
         let ph = max(1, layout.pageHeight)
@@ -123,15 +139,15 @@ enum PDFExporter {
             ctx.clip(to: localPageRect)
             ctx.translateBy(x: 0, y: -worldPageRect.minY)
 
-            let pageEls = PageOperations.elements(onPage: pageIndex, in: doc)
+            let pageEls = prebucketedElements ?? PageOperations.elements(onPage: pageIndex, in: doc)
             for el in pageEls {
                 if case .image = el {
-                    drawElement(in: ctx, element: el)
+                    drawElement(in: ctx, element: el, maxImagePixelSize: 384)
                 }
             }
             for el in pageEls {
                 if case .image = el { continue }
-                drawElement(in: ctx, element: el)
+                drawElement(in: ctx, element: el, maxImagePixelSize: 384)
             }
             ctx.restoreGState()
         }
@@ -153,21 +169,31 @@ enum PDFExporter {
         switch guide {
         case .dots:
             let step: CGFloat = 32
-            let r: CGFloat = 1.25
-            let startX = rect.minX + 16
-            let startY = rect.minY + 16
-            var rects: [CGRect] = []
-            var x = startX
-            while x < rect.maxX {
-                var y = startY
-                while y < rect.maxY {
-                    rects.append(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                    y += step
-                }
-                x += step
-            }
-            if !rects.isEmpty {
-                ctx.fill(rects)
+            var callbacks = CGPatternCallbacks(
+                version: 0,
+                drawPattern: { _, patternCtx in
+                    let r: CGFloat = 1.25
+                    patternCtx.fill(CGRect(x: 16 - r, y: 16 - r, width: r * 2, height: r * 2))
+                },
+                releaseInfo: nil
+            )
+            if let patternSpace = CGColorSpace(patternBaseSpace: CGColorSpaceCreateDeviceRGB()),
+               let pattern = CGPattern(
+                   info: nil,
+                   bounds: CGRect(x: 0, y: 0, width: step, height: step),
+                   matrix: CGAffineTransform(translationX: rect.minX, y: rect.minY).concatenating(ctx.ctm),
+                   xStep: step,
+                   yStep: step,
+                   tiling: .constantSpacing,
+                   isColored: false,
+                   callbacks: &callbacks
+               ) {
+                ctx.setFillColorSpace(patternSpace)
+                let components: [CGFloat] = bgColor.isDark
+                    ? [1.0, 1.0, 1.0, 0.11]
+                    : [15.0 / 255.0, 23.0 / 255.0, 42.0 / 255.0, 0.11]
+                ctx.setFillPattern(pattern, colorComponents: components)
+                ctx.fill(rect)
             }
 
         case .grid:
@@ -205,7 +231,7 @@ enum PDFExporter {
         ctx.restoreGState()
     }
 
-    static func drawElement(in ctx: CGContext, element el: CanvasElement) {
+    static func drawElement(in ctx: CGContext, element el: CanvasElement, maxImagePixelSize: Int? = nil) {
         switch el {
         case .stroke(let s):
             let cgPath = s.rawPathD.map { Geometry.parseBasicSVGPathD($0) }
@@ -286,8 +312,23 @@ enum PDFExporter {
             UIGraphicsPopContext()
 
         case .image(let img):
-            guard let uiImage = ImageProcessor.bestCachedImage(id: img.id)?.image
-                    ?? ImageProcessor.decode(base64: img.base64Data) else {
+            let resolvedImage: UIImage?
+            if let maxPx = maxImagePixelSize {
+                if let exact = ImageProcessor.cachedImage(id: img.id, bucket: maxPx) {
+                    resolvedImage = exact
+                } else if let best = ImageProcessor.bestCachedImage(id: img.id)?.image {
+                    resolvedImage = best
+                } else if let thumb = ImageProcessor.decodeThumbnail(base64: img.base64Data, maxPixelSize: maxPx) {
+                    ImageProcessor.storeImage(thumb, id: img.id, bucket: maxPx)
+                    resolvedImage = thumb
+                } else {
+                    resolvedImage = nil
+                }
+            } else {
+                resolvedImage = ImageProcessor.bestCachedImage(id: img.id)?.image
+                    ?? ImageProcessor.decode(base64: img.base64Data)
+            }
+            guard let uiImage = resolvedImage else {
                 return
             }
             UIGraphicsPushContext(ctx)

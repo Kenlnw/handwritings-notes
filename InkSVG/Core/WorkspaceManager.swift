@@ -105,6 +105,7 @@ final class WorkspaceManager: ObservableObject {
     private let fm = FileManager.default
     private let saveCoordinator: SaveCoordinator
     private var activeSecurityURL: URL?
+    private var treeRefreshGeneration: Int = 0
 
     var defaultRootURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -224,13 +225,29 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func refreshTree() {
-        tree = buildNodes(in: rootURL)
+        treeRefreshGeneration &+= 1
+        tree = Self.buildNodes(in: rootURL)
     }
 
-    private func buildNodes(in directory: URL) -> [FileNode] {
-        guard let contents = try? fm.contentsOfDirectory(
+    func refreshTreeAsync() async {
+        treeRefreshGeneration &+= 1
+        let expectedGen = treeRefreshGeneration
+        let targetRoot = rootURL
+        let nodes = await Task.detached(priority: .userInitiated) {
+            Self.buildNodes(in: targetRoot)
+        }.value
+        guard treeRefreshGeneration == expectedGen,
+              rootURL.standardizedFileURL == targetRoot.standardizedFileURL else {
+            return
+        }
+        tree = nodes
+    }
+
+    nonisolated internal static func buildNodes(in directory: URL) -> [FileNode] {
+        let localFM = FileManager.default
+        guard let contents = try? localFM.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return []
@@ -242,7 +259,9 @@ final class WorkspaceManager: ObservableObject {
         for item in contents {
             let name = item.lastPathComponent
             if name.hasPrefix(".") { continue }
-            let isDir = (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            if values?.isSymbolicLink == true { continue }
+            let isDir = values?.isDirectory ?? false
             if isDir {
                 let children = buildNodes(in: item)
                 folders.append(FileNode(url: item, name: name, isDirectory: true, children: children))
@@ -325,8 +344,8 @@ final class WorkspaceManager: ObservableObject {
 
         let targetURL: URL
         if let preferredName, !preferredName.trimmingCharacters(in: .whitespaces).isEmpty {
-            let clean = sanitizedSVGName(preferredName)
-            targetURL = uniqueURL(in: targetDir, fileName: clean)
+            let clean = Self.sanitizedSVGName(preferredName)
+            targetURL = Self.uniqueURL(in: targetDir, fileName: clean, fm: fm)
         } else {
             var idx = 1
             var candidate = targetDir.appendingPathComponent("Note \(idx).svg")
@@ -361,7 +380,7 @@ final class WorkspaceManager: ObservableObject {
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
         let clean = isDir
             ? newName.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
-            : sanitizedSVGName(newName)
+            : Self.sanitizedSVGName(newName)
         guard !clean.isEmpty else { return nil }
 
         let dest = url.deletingLastPathComponent().appendingPathComponent(clean, isDirectory: isDir)
@@ -390,7 +409,7 @@ final class WorkspaceManager: ObservableObject {
         saveCoordinator.waitUntilIdle()
         let dir = url.deletingLastPathComponent()
         let stem = (url.lastPathComponent as NSString).deletingPathExtension
-        let copyURL = uniqueURL(in: dir, fileName: "\(stem) Copy.svg")
+        let copyURL = Self.uniqueURL(in: dir, fileName: "\(stem) Copy.svg", fm: fm)
         do {
             try fm.copyItem(at: url, to: copyURL)
             refreshTree()
@@ -410,7 +429,7 @@ final class WorkspaceManager: ObservableObject {
             return nil
         }
         let targetDir = folderURL ?? rootURL
-        let dest = uniqueURL(in: targetDir, fileName: sanitizedSVGName(sourceURL.lastPathComponent))
+        let dest = Self.uniqueURL(in: targetDir, fileName: Self.sanitizedSVGName(sourceURL.lastPathComponent), fm: fm)
         do {
             try text.write(to: dest, atomically: true, encoding: .utf8)
             refreshTree()
@@ -418,6 +437,35 @@ final class WorkspaceManager: ObservableObject {
         } catch {
             return nil
         }
+    }
+
+    @discardableResult
+    func importSVGs(from sourceURLs: [URL], into folderURL: URL? = nil) async -> URL? {
+        guard !sourceURLs.isEmpty else { return nil }
+        let targetDir = folderURL ?? rootURL
+        let accessedURLs = sourceURLs.filter { $0.startAccessingSecurityScopedResource() }
+        let lastImported = await Task.detached(priority: .userInitiated) {
+            defer {
+                for url in accessedURLs {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            let localFM = FileManager.default
+            var lastDest: URL?
+            for sourceURL in sourceURLs {
+                guard let text = try? String(contentsOf: sourceURL, encoding: .utf8) else {
+                    continue
+                }
+                let fileName = Self.sanitizedSVGName(sourceURL.lastPathComponent)
+                let dest = Self.uniqueURL(in: targetDir, fileName: fileName, fm: localFM)
+                if (try? text.write(to: dest, atomically: true, encoding: .utf8)) != nil {
+                    lastDest = dest
+                }
+            }
+            return lastDest
+        }.value
+        await refreshTreeAsync()
+        return lastImported
     }
 
     func relativePath(for url: URL) -> String {
@@ -430,14 +478,14 @@ final class WorkspaceManager: ObservableObject {
         return url.lastPathComponent
     }
 
-    private func sanitizedSVGName(_ raw: String) -> String {
+    nonisolated private static func sanitizedSVGName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-")
         let base = trimmed.isEmpty ? "Untitled" : trimmed
         return base.lowercased().hasSuffix(".svg") ? base : "\(base).svg"
     }
 
-    private func uniqueURL(in dir: URL, fileName: String) -> URL {
+    nonisolated private static func uniqueURL(in dir: URL, fileName: String, fm: FileManager = .default) -> URL {
         var candidate = dir.appendingPathComponent(fileName)
         if !fm.fileExists(atPath: candidate.path) { return candidate }
         let stem = (fileName as NSString).deletingPathExtension
@@ -451,7 +499,7 @@ final class WorkspaceManager: ObservableObject {
 
     private func seedWelcomeIfEmpty() {
         let seededKey = "inksvg.welcomeSeeded"
-        let existing = buildNodes(in: defaultRootURL)
+        let existing = Self.buildNodes(in: defaultRootURL)
         guard !UserDefaults.standard.bool(forKey: seededKey), existing.isEmpty else { return }
 
         let inboxURL = defaultRootURL.appendingPathComponent("Inbox", isDirectory: true)

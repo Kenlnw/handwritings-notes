@@ -312,20 +312,21 @@ enum PDFExporter {
             UIGraphicsPopContext()
 
         case .image(let img):
+            let cacheKey = ImageProcessor.cacheID(for: img.id, base64: img.base64Data)
             let resolvedImage: UIImage?
             if let maxPx = maxImagePixelSize {
-                if let exact = ImageProcessor.cachedImage(id: img.id, bucket: maxPx) {
+                if let exact = ImageProcessor.cachedImage(id: cacheKey, bucket: maxPx) {
                     resolvedImage = exact
-                } else if let best = ImageProcessor.bestCachedImage(id: img.id)?.image {
+                } else if let best = ImageProcessor.bestCachedImage(id: cacheKey)?.image {
                     resolvedImage = best
                 } else if let thumb = ImageProcessor.decodeThumbnail(base64: img.base64Data, maxPixelSize: maxPx) {
-                    ImageProcessor.storeImage(thumb, id: img.id, bucket: maxPx)
+                    ImageProcessor.storeImage(thumb, id: cacheKey, bucket: maxPx)
                     resolvedImage = thumb
                 } else {
                     resolvedImage = nil
                 }
             } else {
-                resolvedImage = ImageProcessor.bestCachedImage(id: img.id)?.image
+                resolvedImage = ImageProcessor.cachedImage(id: cacheKey, bucket: 1600)
                     ?? ImageProcessor.decode(base64: img.base64Data)
             }
             guard let uiImage = resolvedImage else {

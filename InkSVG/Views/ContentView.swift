@@ -32,6 +32,7 @@ struct ContentView: View {
     @State private var redoStack: [HistorySnapshot] = []
 
     @State private var saveTask: Task<Void, Never>?
+    @State private var toastTask: Task<Void, Never>?
     @State private var toastMessage: String?
 
     @State private var showPhotoPicker = false
@@ -159,6 +160,7 @@ struct ContentView: View {
                                 scheduleSave()
                             },
                             onLayoutChanged: { targetLayout in
+                                let prevPage = document.pageLayout.isPaged ? currentPageIndex(viewport: geo.size) : 0
                                 let next = PageOperations.changeLayout(of: document, to: targetLayout)
                                 commitDocument(
                                     next,
@@ -167,8 +169,9 @@ struct ContentView: View {
                                         : "Infinite Canvas"
                                 )
                                 if next.pageLayout.isPaged {
+                                    let targetPage = min(prevPage, max(0, next.pageLayout.pageCount - 1))
                                     camera = Geometry.computeFitPageCamera(
-                                        pageRect: next.pageLayout.pageRect(for: 0),
+                                        pageRect: next.pageLayout.pageRect(for: targetPage),
                                         viewportSize: geo.size
                                     )
                                 }
@@ -741,7 +744,8 @@ struct ContentView: View {
             var newIDs = Set<String>()
             for item in prepared {
                 let bucket = ImageProcessor.bucket(forScreenMaxPixels: item.pixelMax)
-                ImageProcessor.storeImage(item.preview, id: item.element.id, bucket: bucket)
+                let cacheKey = ImageProcessor.cacheID(for: item.element.id, base64: item.element.base64Data)
+                ImageProcessor.storeImage(item.preview, id: cacheKey, bucket: bucket)
                 added.append(.image(item.element))
                 newIDs.insert(item.element.id)
             }
@@ -836,7 +840,7 @@ struct ContentView: View {
             }
             showToast("Renamed to \(renamed.lastPathComponent)")
         } else if !item.isDirectory {
-            openNote(at: renamed, viewport: viewport)
+            showToast("Renamed to \(renamed.lastPathComponent)")
         }
     }
 
@@ -859,12 +863,14 @@ struct ContentView: View {
     }
 
     private func showToast(_ msg: String) {
+        toastTask?.cancel()
         withAnimation { toastMessage = msg }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard !Task.isCancelled else { return }
+            toastTask = nil
             withAnimation {
-                if toastMessage == msg {
-                    toastMessage = nil
-                }
+                toastMessage = nil
             }
         }
     }

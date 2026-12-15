@@ -204,17 +204,6 @@ enum SVGCodec {
             let el = pageOffsetY != 0 ? rawEl.translated(dx: 0, dy: -pageOffsetY) : rawEl
             switch el {
             case .stroke(let s):
-                if s.rawPathD != nil, s.points.isEmpty, pageOffsetY != 0 {
-                    flushStrokeRun()
-                    let d = s.rawPathD ?? ""
-                    guard !d.isEmpty else { continue }
-                    let kind = s.isHighlighter ? "highlighter" : "pen"
-                    let opacityAttr = s.opacity < 0.99 ? " opacity=\"\(fmt(s.opacity))\"" : ""
-                    lines.append(
-                        "\(indent)<path data-id=\"\(esc(s.id))\" data-kind=\"\(kind)\" d=\"\(esc(d))\" transform=\"translate(0,\(fmt1(-pageOffsetY)))\" fill=\"none\" stroke=\"\(esc(s.colorHex))\" stroke-width=\"\(fmt(s.width))\" stroke-linecap=\"round\" stroke-linejoin=\"round\"\(opacityAttr) />"
-                    )
-                    continue
-                }
                 let d = s.rawPathD ?? Geometry.buildSmoothSVGPathD(points: s.points)
                 guard !d.isEmpty else { continue }
                 let style = StrokeStyleKey(
@@ -287,11 +276,13 @@ enum SVGCodec {
                     "\(indent)<text data-id=\"\(esc(t.id))\" data-kind=\"text\" x=\"\(tx)\" y=\"\(ty)\" fill=\"\(esc(t.colorHex))\" font-size=\"\(fs)\" font-family=\"\(esc(textFontFamily))\">"
                 )
                 for (idx, line) in textLines.enumerated() {
-                    let body = line.isEmpty ? " " : esc(line)
+                    let isEmpty = line.isEmpty
+                    let body = isEmpty ? " " : esc(line)
+                    let emptyAttr = isEmpty ? " data-empty=\"1\"" : ""
                     if idx == 0 {
-                        lines.append("\(indent)  <tspan x=\"\(tx)\" y=\"\(firstY)\">\(body)</tspan>")
+                        lines.append("\(indent)  <tspan x=\"\(tx)\" y=\"\(firstY)\"\(emptyAttr)>\(body)</tspan>")
                     } else {
-                        lines.append("\(indent)  <tspan x=\"\(tx)\" dy=\"\(lineHeight)\">\(body)</tspan>")
+                        lines.append("\(indent)  <tspan x=\"\(tx)\" dy=\"\(lineHeight)\"\(emptyAttr)>\(body)</tspan>")
                     }
                 }
                 lines.append("\(indent)</text>")
@@ -352,6 +343,7 @@ enum SVGCodec {
         private var currentTspans: [String] = []
         private var currentChars = ""
         private var inTspan = false
+        private var currentTspanIsEmpty = false
 
         private var currentTransformOffset: CGPoint {
             transformOffsetStack.last ?? .zero
@@ -543,6 +535,17 @@ enum SVGCodec {
                     colorHex = "#1E293B"
                 }
 
+                let finalRawD: String?
+                if pts.isEmpty {
+                    if off.x != 0 || off.y != 0 {
+                        finalRawD = Geometry.transformSVGPathD(d, transform: CGAffineTransform(translationX: off.x, y: off.y)) ?? d
+                    } else {
+                        finalRawD = d
+                    }
+                } else {
+                    finalRawD = nil
+                }
+
                 var stroke = StrokeElement(
                     id: id,
                     isHighlighter: isHighlighter,
@@ -550,12 +553,11 @@ enum SVGCodec {
                     width: width,
                     opacity: opacity,
                     points: pts,
-                    rawPathD: pts.isEmpty ? d : nil,
+                    rawPathD: finalRawD,
                     bounds: .zero
                 )
-                if pts.isEmpty {
-                    let est = estimateRawBounds(d)
-                    stroke.bounds = (off.x != 0 || off.y != 0) ? est.offsetBy(dx: off.x, dy: off.y) : est
+                if let finalRawD {
+                    stroke.bounds = estimateRawBounds(finalRawD)
                 } else {
                     stroke.bounds = Geometry.computeStrokeBounds(stroke)
                 }
@@ -660,6 +662,7 @@ enum SVGCodec {
 
             if tag == "tspan" && inTextElement {
                 inTspan = true
+                currentTspanIsEmpty = attrs["data-empty"] == "1"
                 currentChars = ""
             }
         }
@@ -702,7 +705,8 @@ enum SVGCodec {
 
             if tag == "tspan" && inTextElement {
                 inTspan = false
-                currentTspans.append(currentChars)
+                currentTspans.append(currentTspanIsEmpty ? "" : currentChars)
+                currentTspanIsEmpty = false
                 currentChars = ""
                 return
             }

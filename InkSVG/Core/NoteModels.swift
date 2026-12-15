@@ -243,6 +243,9 @@ enum CanvasElement: Identifiable, Equatable {
         switch self {
         case .stroke(var s):
             s.points = s.points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) }
+            if let raw = s.rawPathD, s.points.isEmpty {
+                s.rawPathD = Geometry.transformSVGPathD(raw, transform: CGAffineTransform(translationX: dx, y: dy)) ?? raw
+            }
             s.bounds = s.bounds.offsetBy(dx: dx, dy: dy)
             return .stroke(s)
         case .shape(var s):
@@ -265,6 +268,15 @@ enum CanvasElement: Identifiable, Equatable {
         case .stroke(var s):
             let avgScale = max(0.2, (abs(sx) + abs(sy)) * 0.5)
             s.width = max(1, s.width * avgScale)
+            if let raw = s.rawPathD, s.points.isEmpty {
+                let t = CGAffineTransform(translationX: origin.x, y: origin.y)
+                    .scaledBy(x: sx, y: sy)
+                    .translatedBy(x: -origin.x, y: -origin.y)
+                let transformed = Geometry.transformSVGPathD(raw, transform: t) ?? raw
+                s.rawPathD = transformed
+                s.bounds = Geometry.computeRawPathBounds(transformed, strokeWidth: s.width)
+                return .stroke(s)
+            }
             s.points = s.points.map {
                 CGPoint(
                     x: origin.x + ($0.x - origin.x) * sx,
@@ -295,15 +307,17 @@ enum CanvasElement: Identifiable, Equatable {
             return .text(t)
         case .image(var img):
             let uniform = max(0.15, (abs(sx) + abs(sy)) * 0.5)
-            let newOrigin = CGPoint(
-                x: origin.x + (img.frame.origin.x - origin.x) * uniform,
-                y: origin.y + (img.frame.origin.y - origin.y) * uniform
+            let newCenter = CGPoint(
+                x: origin.x + (img.frame.midX - origin.x) * sx,
+                y: origin.y + (img.frame.midY - origin.y) * sy
             )
+            let newW = max(24, img.frame.width * uniform)
+            let newH = max(24, img.frame.height * uniform)
             img.frame = CGRect(
-                x: newOrigin.x,
-                y: newOrigin.y,
-                width: max(24, img.frame.width * uniform),
-                height: max(24, img.frame.height * uniform)
+                x: newCenter.x - newW * 0.5,
+                y: newCenter.y - newH * 0.5,
+                width: newW,
+                height: newH
             )
             return .image(img)
         }
@@ -551,7 +565,7 @@ extension UIColor {
         case 6:
             (a, r, g, b) = (255, int >> 16, int >> 8 & 0xFF, int & 0xFF)
         case 8:
-            (a, r, g, b) = (int >> 24, int >> 16 & 0xFF, int >> 8 & 0xFF, int & 0xFF)
+            (r, g, b, a) = (int >> 24, int >> 16 & 0xFF, int >> 8 & 0xFF, int & 0xFF)
         default:
             (a, r, g, b) = (255, 30, 41, 59)
         }
@@ -568,12 +582,24 @@ extension UIColor {
         var g: CGFloat = 0
         var b: CGFloat = 0
         var a: CGFloat = 0
-        getRed(&r, green: &g, blue: &b, alpha: &a)
+        if !getRed(&r, green: &g, blue: &b, alpha: &a) {
+            if let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+               let converted = cgColor.converted(to: srgb, intent: .defaultIntent, options: nil),
+               let comps = converted.components,
+               comps.count >= 3 {
+                r = comps[0]
+                g = comps[1]
+                b = comps[2]
+            }
+        }
+        let cr = min(1, max(0, r))
+        let cg = min(1, max(0, g))
+        let cb = min(1, max(0, b))
         return String(
             format: "#%02X%02X%02X",
-            Int(round(r * 255)),
-            Int(round(g * 255)),
-            Int(round(b * 255))
+            Int(round(cr * 255)),
+            Int(round(cg * 255)),
+            Int(round(cb * 255))
         )
     }
 }

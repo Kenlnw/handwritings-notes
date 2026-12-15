@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Foundation
 
 enum Geometry {
@@ -350,7 +351,7 @@ enum Geometry {
     }
 
     static func computeShapeBounds(_ s: ShapeElement) -> CGRect {
-        let pad = s.shape == .arrow ? max(12, s.strokeWidth * 3) : s.strokeWidth
+        let pad = s.shape == .arrow ? max(12, s.strokeWidth * 4.5) : s.strokeWidth
         let minX = min(s.start.x, s.end.x) - pad
         let minY = min(s.start.y, s.end.y) - pad
         let maxX = max(s.start.x, s.end.x) + pad
@@ -361,10 +362,73 @@ enum Geometry {
     static func computeTextBounds(_ t: TextElement) -> CGRect {
         let lines = (t.text.isEmpty ? " " : t.text).components(separatedBy: "\n")
         let lineHeight = t.fontSize * 1.3
-        let maxChars = max(1, lines.map { $0.count }.max() ?? 1)
-        let estW = CGFloat(maxChars) * t.fontSize * 0.62
+        let ctFont = CTFontCreateUIFontForLanguage(.system, t.fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica" as CFString, t.fontSize, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): ctFont
+        ]
+        var maxWidth: CGFloat = 0
+        for line in lines {
+            let measureLine = line.isEmpty ? " " : line
+            let attrStr = NSAttributedString(string: measureLine, attributes: attrs)
+            let ctLine = CTLineCreateWithAttributedString(attrStr)
+            let w = CGFloat(CTLineGetTypographicBounds(ctLine, nil, nil, nil))
+            if w > maxWidth {
+                maxWidth = w
+            }
+        }
         let estH = CGFloat(lines.count) * lineHeight
-        return CGRect(x: t.origin.x, y: t.origin.y, width: max(20, estW), height: max(t.fontSize * 1.3, estH))
+        return CGRect(
+            x: t.origin.x,
+            y: t.origin.y,
+            width: max(20, ceil(maxWidth) + 4),
+            height: max(lineHeight, estH)
+        )
+    }
+
+    static func computeRawPathBounds(_ d: String, strokeWidth: CGFloat) -> CGRect {
+        let path = parseBasicSVGPathD(d)
+        if !path.isEmpty {
+            let box = path.boundingBoxOfPath
+            if !box.isNull, box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite {
+                let pad = strokeWidth * 0.75
+                return CGRect(
+                    x: box.minX - pad,
+                    y: box.minY - pad,
+                    width: max(4, box.width + pad * 2),
+                    height: max(4, box.height + pad * 2)
+                )
+            }
+        }
+        return CGRect(x: 0, y: 0, width: 100, height: 100)
+    }
+
+    static func transformSVGPathD(_ d: String, transform: CGAffineTransform) -> String? {
+        let basePath = parseBasicSVGPathD(d)
+        guard !basePath.isEmpty else { return nil }
+        var t = transform
+        guard let transformed = basePath.copy(using: &t) else { return nil }
+        var out = ""
+        out.reserveCapacity(d.count + 16)
+        transformed.applyWithBlock { elementPtr in
+            let el = elementPtr.pointee
+            let pts = el.points
+            switch el.type {
+            case .moveToPoint:
+                out.append("M\(fmt(pts[0].x)) \(fmt(pts[0].y))")
+            case .addLineToPoint:
+                out.append("L\(fmt(pts[0].x)) \(fmt(pts[0].y))")
+            case .addQuadCurveToPoint:
+                out.append("Q\(fmt(pts[0].x)) \(fmt(pts[0].y)) \(fmt(pts[1].x)) \(fmt(pts[1].y))")
+            case .addCurveToPoint:
+                out.append("C\(fmt(pts[0].x)) \(fmt(pts[0].y)) \(fmt(pts[1].x)) \(fmt(pts[1].y)) \(fmt(pts[2].x)) \(fmt(pts[2].y))")
+            case .closeSubpath:
+                out.append("Z")
+            @unknown default:
+                break
+            }
+        }
+        return out.isEmpty ? nil : out
     }
 
     static func mergeBounds(_ elements: [CanvasElement]) -> CGRect? {
@@ -514,13 +578,23 @@ enum Geometry {
             }
 
         case .text(let t):
-            let mid = midPoint(a, b)
-            return t.bounds.insetBy(dx: -radius, dy: -radius).contains(mid)
+            return segmentIntersectsRect(a, b, rect: t.bounds.insetBy(dx: -radius, dy: -radius))
 
         case .image(let img):
-            let mid = midPoint(a, b)
-            return img.frame.insetBy(dx: -radius, dy: -radius).contains(mid)
+            return segmentIntersectsRect(a, b, rect: img.frame.insetBy(dx: -radius, dy: -radius))
         }
+    }
+
+    static func segmentIntersectsRect(_ a: CGPoint, _ b: CGPoint, rect: CGRect) -> Bool {
+        if rect.contains(a) || rect.contains(b) { return true }
+        let tl = CGPoint(x: rect.minX, y: rect.minY)
+        let tr = CGPoint(x: rect.maxX, y: rect.minY)
+        let br = CGPoint(x: rect.maxX, y: rect.maxY)
+        let bl = CGPoint(x: rect.minX, y: rect.maxY)
+        return segmentsIntersect(a, b, tl, tr)
+            || segmentsIntersect(a, b, tr, br)
+            || segmentsIntersect(a, b, br, bl)
+            || segmentsIntersect(a, b, bl, tl)
     }
 
     static func pointInPolygon(_ p: CGPoint, polygon: [CGPoint]) -> Bool {

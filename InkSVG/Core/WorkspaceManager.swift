@@ -385,12 +385,30 @@ final class WorkspaceManager: ObservableObject {
 
         let dest = url.deletingLastPathComponent().appendingPathComponent(clean, isDirectory: isDir)
         guard dest != url else { return url }
-        guard !fm.fileExists(atPath: dest.path) else { return nil }
+        let isCaseOnlyRename = url.standardizedFileURL.path.caseInsensitiveCompare(dest.standardizedFileURL.path) == .orderedSame
+        if !isCaseOnlyRename {
+            guard !fm.fileExists(atPath: dest.path) else { return nil }
+            do {
+                try fm.moveItem(at: url, to: dest)
+                refreshTree()
+                return dest
+            } catch {
+                return nil
+            }
+        }
 
+        let tempName = ".rename-\(UUID().uuidString)-\(clean)"
+        let tempURL = url.deletingLastPathComponent().appendingPathComponent(tempName, isDirectory: isDir)
         do {
-            try fm.moveItem(at: url, to: dest)
-            refreshTree()
-            return dest
+            try fm.moveItem(at: url, to: tempURL)
+            do {
+                try fm.moveItem(at: tempURL, to: dest)
+                refreshTree()
+                return dest
+            } catch {
+                try? fm.moveItem(at: tempURL, to: url)
+                return nil
+            }
         } catch {
             return nil
         }

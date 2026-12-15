@@ -20,6 +20,36 @@ enum ImageProcessor {
         return cache
     }()
 
+    static func cacheID(for id: String, base64: String) -> String {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        @inline(__always)
+        func mix(_ byte: UInt8) {
+            hash ^= UInt64(byte)
+            hash &*= 1_099_511_628_211
+        }
+        let utf8 = base64.utf8
+        let count = utf8.count
+        withUnsafeBytes(of: UInt64(count)) { raw in
+            for b in raw { mix(b) }
+        }
+        let handled = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            let n = buf.count
+            guard n > 0 else { return true }
+            let sampleLen = min(64, n)
+            for i in 0..<sampleLen { mix(buf[i]) }
+            let midStart = max(0, (n - sampleLen) / 2)
+            for i in midStart..<min(n, midStart + sampleLen) { mix(buf[i]) }
+            let tailStart = max(0, n - sampleLen)
+            for i in tailStart..<n { mix(buf[i]) }
+            return true
+        } ?? false
+        if !handled {
+            for b in utf8.prefix(64) { mix(b) }
+            for b in utf8.suffix(64) { mix(b) }
+        }
+        return "\(id)#\(String(hash, radix: 16))"
+    }
+
     static func bucket(forScreenMaxPixels px: CGFloat) -> Int {
         if px <= 384 { return 384 }
         if px <= 800 { return 800 }
@@ -51,8 +81,10 @@ enum ImageProcessor {
         maxDimension: CGFloat = 1600,
         jpegQuality: CGFloat = 0.82
     ) -> ProcessedImage? {
-        let srcSize = rawImage.size
-        guard srcSize.width > 0, srcSize.height > 0 else { return nil }
+        let srcPointSize = rawImage.size
+        guard srcPointSize.width > 0, srcPointSize.height > 0 else { return nil }
+        let srcScale = max(1.0, rawImage.scale)
+        let srcSize = CGSize(width: srcPointSize.width * srcScale, height: srcPointSize.height * srcScale)
 
         let maxSide = max(srcSize.width, srcSize.height)
         let scaleFactor = maxSide > maxDimension ? (maxDimension / maxSide) : 1.0

@@ -131,7 +131,7 @@ struct WorkspaceSidebar: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                         .font(.caption)
-                    TextField("Search .svg notes…", text: $searchText)
+                    TextField("Search notes & PDFs…", text: $searchText)
                         .font(.subheadline)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -150,7 +150,7 @@ struct WorkspaceSidebar: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let rows = visibleRows
                     if rows.isEmpty {
-                        Text("No .svg files in this folder yet.")
+                        Text("No .svg or .pdf files in this folder yet.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .padding(20)
@@ -255,7 +255,7 @@ struct WorkspaceSidebar: View {
             Button("Cancel", role: .cancel) { deleteTarget = nil }
         } message: {
             if let target = deleteTarget, target.isDirectory {
-                Text("This folder and all .svg notes inside it will be permanently deleted.")
+                Text("This folder and all notes inside it will be permanently deleted.")
             } else {
                 Text("This note will be permanently deleted.")
             }
@@ -406,18 +406,28 @@ private struct TreeNodeRow: View {
             }
         } else {
             let isActive = activeURL?.standardizedFileURL == node.url.standardizedFileURL
+            let isPDF = node.url.isPDFDocument
             let displayName = (node.name as NSString).deletingPathExtension
 
             HStack(spacing: 7) {
-                Image(systemName: "doc.richtext")
+                Image(systemName: isPDF ? "doc.fill" : "doc.richtext")
                     .font(.subheadline)
-                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isActive ? Color.accentColor : (isPDF ? Color.red.opacity(0.8) : Color.secondary))
                 Text(displayName)
                     .font(.subheadline)
                     .fontWeight(isActive ? .semibold : .regular)
                     .foregroundStyle(isActive ? Color.accentColor : Color.primary)
                     .lineLimit(1)
                 Spacer()
+                if isPDF {
+                    Text("PDF")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.red.opacity(0.12))
+                        .foregroundStyle(Color.red.opacity(0.85))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
             }
             .padding(.leading, CGFloat(depth * 14) + 22)
             .padding(.trailing, 8)
@@ -430,7 +440,7 @@ private struct TreeNodeRow: View {
             }
             .contextMenu {
                 Button { onShareNote(node.url) } label: {
-                    Label("Share .svg", systemImage: "square.and.arrow.up")
+                    Label(isPDF ? "Share .pdf" : "Share .svg", systemImage: "square.and.arrow.up")
                 }
                 Button { onDuplicate(node) } label: {
                     Label("Duplicate", systemImage: "plus.square.on.square")

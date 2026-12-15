@@ -259,6 +259,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private struct PageCardNode {
         let cardLayer: CALayer
+        let pdfContentLayer: CALayer
         let guideClipLayer: CALayer
         let repX: CAReplicatorLayer
         let repY: CAReplicatorLayer
@@ -330,6 +331,9 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     internal private(set) var infiniteGuidesBitmapRenderCount: Int = 0
 
     private var pageCardNodes: [Int: PageCardNode] = [:]
+    private var pageCardPDFBuckets: [Int: Int] = [:]
+    private var inflightPDFPageRenders: Set<String> = []
+    private var pdfBackgroundProvider: PDFPageBackgroundProvider?
     private var pagedGuideImage: CGImage?
     private var pagedGuideCacheKey: PagedGuideCacheKey?
     private var pagedGuideStep: CGFloat = 32
@@ -337,6 +341,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var pagedGuideRasterScale: CGFloat = 1.0
     private var pagedGuideTileOrigin: CGPoint = .zero
     internal private(set) var pagedGuidesBitmapRenderCount: Int = 0
+
+    private var isPDFDocument: Bool {
+        documentURL?.isPDFDocument == true
+    }
 
     internal var visiblePageCardCount: Int {
         pageCardNodes.count
@@ -404,6 +412,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     @objc private func handleMemoryWarning() {
         evictOffscreenInkTiles(keeping: visibleAndPrefetchTileKeys())
         emptyInkTileKeys.removeAll(keepingCapacity: true)
+        pdfBackgroundProvider?.clearCache()
     }
 
     private func setup() {
@@ -543,7 +552,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     private func updateAddPageButtonFrame() {
-        guard pageLayout.isPaged, !isReadMode, bounds.width > 0, bounds.height > 0 else {
+        guard pageLayout.isPaged, !isPDFDocument, !isReadMode, bounds.width > 0, bounds.height > 0 else {
             if !addPageButton.isHidden {
                 addPageButton.isHidden = true
             }
@@ -668,6 +677,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             setLiveStrokeMask(for: nil)
             updateLiveStrokeLayer()
             clearSelectionPreview()
+            clearPagedCards()
+            if let documentURL, documentURL.isPDFDocument {
+                pdfBackgroundProvider = PDFPageBackgroundProvider(url: documentURL)
+            } else {
+                pdfBackgroundProvider = nil
+            }
         } else if isReadModeChanged && isReadMode {
             commitTextEditorIfActive()
         }
@@ -1066,11 +1081,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         CATransaction.setDisableActions(true)
         pageCardsContainerLayer.isHidden = true
         for node in pageCardNodes.values {
+            node.pdfContentLayer.contents = nil
             node.tileLayer.contents = nil
             node.cardLayer.removeFromSuperlayer()
             node.labelLayer.removeFromSuperlayer()
         }
         pageCardNodes.removeAll(keepingCapacity: true)
+        pageCardPDFBuckets.removeAll(keepingCapacity: true)
+        inflightPDFPageRenders.removeAll(keepingCapacity: true)
         pagedGuideImage = nil
         pagedGuideCacheKey = nil
         CATransaction.commit()
@@ -1171,9 +1189,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private func updateVisiblePageCards(refreshZoomDependentStyle: Bool) {
         guard pageLayout.isPaged, bounds.width > 0, bounds.height > 0 else { return }
 
+        let pdfMode = isPDFDocument
         let prevCacheKey = pagedGuideCacheKey
-        ensurePagedGuideTile(forZoom: camera.zoom, forceRefresh: refreshZoomDependentStyle)
-        let guideImageChanged = prevCacheKey != pagedGuideCacheKey
+        if !pdfMode {
+            ensurePagedGuideTile(forZoom: camera.zoom, forceRefresh: refreshZoomDependentStyle)
+        }
+        let guideImageChanged = !pdfMode && (prevCacheKey != pagedGuideCacheKey)
 
         let overscanX = bounds.width * 0.30
         let overscanY = bounds.height * 0.30
@@ -1185,16 +1206,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         )
 
         let count = max(1, pageLayout.pageCount)
-        let stride = max(1, pageLayout.stride)
-        let minVisiblePage = max(0, Int(floor(visibleWorld.minY / stride)) - 1)
-        let maxVisiblePage = min(count - 1, Int(ceil(visibleWorld.maxY / stride)) + 1)
+        let visibleRange = pageLayout.visiblePageRange(inWorldY: visibleWorld.minY...visibleWorld.maxY)
 
         var visibleIndices = Set<Int>()
-        if minVisiblePage <= maxVisiblePage {
-            for idx in minVisiblePage...maxVisiblePage {
-                if pageLayout.pageRect(for: idx).intersects(visibleWorld) {
-                    visibleIndices.insert(idx)
-                }
+        for idx in visibleRange {
+            if pageLayout.pageRect(for: idx).intersects(visibleWorld) {
+                visibleIndices.insert(idx)
             }
         }
 
@@ -1203,10 +1220,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let borderWidth = max(0.5, 1.0 / z)
         let shadowRadius = 4.0 / z
         let shadowOffset = CGSize(width: 0, height: 2.0 / z)
-        let shadowOpacity: Float = bgColor.isDark ? 0.28 : 0.08
-        let pageFillCG = bgColor.uiColor.cgColor
+        let shadowOpacity: Float = (!pdfMode && bgColor.isDark) ? 0.28 : 0.08
+        let pageFillCG = pdfMode ? UIColor.white.cgColor : bgColor.uiColor.cgColor
         let borderCG = bgColor.pageBorderUIColor.cgColor
-        let labelColorCG = (bgColor.isDark ? UIColor(white: 1.0, alpha: 0.35) : UIColor(white: 0.0, alpha: 0.35)).cgColor
+        let labelColorCG = ((!pdfMode && bgColor.isDark) ? UIColor(white: 1.0, alpha: 0.35) : UIColor(white: 0.0, alpha: 0.35)).cgColor
         let blockWorldSize = max(16, pagedGuideBlockWorldSize)
 
         CATransaction.begin()
@@ -1223,6 +1240,15 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 let cardLayer = CALayer()
                 cardLayer.cornerRadius = 4
                 cardLayer.shadowColor = UIColor.black.cgColor
+
+                let pdfContentLayer = CALayer()
+                pdfContentLayer.cornerRadius = 4
+                pdfContentLayer.masksToBounds = true
+                pdfContentLayer.contentsGravity = .resize
+                pdfContentLayer.minificationFilter = .linear
+                pdfContentLayer.magnificationFilter = .linear
+                pdfContentLayer.isHidden = true
+                cardLayer.addSublayer(pdfContentLayer)
 
                 let guideClipLayer = CALayer()
                 guideClipLayer.cornerRadius = 4
@@ -1253,6 +1279,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 pageCardsContainerLayer.addSublayer(labelLayer)
                 node = PageCardNode(
                     cardLayer: cardLayer,
+                    pdfContentLayer: pdfContentLayer,
                     guideClipLayer: guideClipLayer,
                     repX: repX,
                     repY: repY,
@@ -1262,8 +1289,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 pageCardNodes[idx] = node
             }
 
+            let screenMaxPx = max(rect.width, rect.height) * camera.zoom * screenScale
+            let desiredPDFBucket = PDFPageBackgroundProvider.bucket(forScreenMaxPixels: screenMaxPx)
+            let needsPDFRender = pdfMode && (
+                node.pdfContentLayer.contents == nil
+                || (refreshZoomDependentStyle && pageCardPDFBuckets[idx] != desiredPDFBucket)
+            )
             let geometryChanged = node.cardLayer.frame != rect
-            if !isNew && !geometryChanged && !refreshZoomDependentStyle && !guideImageChanged {
+            if !isNew && !geometryChanged && !refreshZoomDependentStyle && !guideImageChanged && !needsPDFRender {
                 continue
             }
 
@@ -1273,6 +1306,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                     roundedRect: CGRect(origin: .zero, size: rect.size),
                     cornerRadius: 4
                 ).cgPath
+                node.pdfContentLayer.frame = CGRect(origin: .zero, size: rect.size)
                 node.guideClipLayer.frame = CGRect(origin: .zero, size: rect.size)
             }
 
@@ -1285,23 +1319,60 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 node.cardLayer.shadowOffset = shadowOffset
             }
 
-            if guide == .none {
+            if pdfMode {
                 node.guideClipLayer.isHidden = true
                 node.tileLayer.contents = nil
-            } else if isNew || geometryChanged || guideImageChanged {
-                node.guideClipLayer.isHidden = false
-                let countX = max(1, Int(ceil((rect.width + blockWorldSize) / blockWorldSize)))
-                let countY = max(1, Int(ceil((rect.height + blockWorldSize) / blockWorldSize)))
-                node.repX.bounds = CGRect(origin: .zero, size: rect.size)
-                node.repX.instanceCount = countX
-                node.repX.instanceTransform = CATransform3DMakeTranslation(blockWorldSize, 0, 0)
-                node.repY.bounds = CGRect(origin: .zero, size: rect.size)
-                node.repY.instanceCount = countY
-                node.repY.instanceTransform = CATransform3DMakeTranslation(0, blockWorldSize, 0)
-                node.tileLayer.contentsScale = pagedGuideRasterScale
-                node.tileLayer.contents = pagedGuideImage
-                node.tileLayer.bounds = CGRect(x: 0, y: 0, width: blockWorldSize, height: blockWorldSize)
-                node.tileLayer.position = pagedGuideTileOrigin
+                node.pdfContentLayer.isHidden = false
+
+                if needsPDFRender, let provider = pdfBackgroundProvider {
+                    if let cached = provider.cachedImage(pageIndex: idx, bucket: desiredPDFBucket) {
+                        node.pdfContentLayer.contents = cached
+                        pageCardPDFBuckets[idx] = desiredPDFBucket
+                    } else {
+                        if node.pdfContentLayer.contents == nil,
+                           let fallback = provider.bestCachedImage(pageIndex: idx) {
+                            node.pdfContentLayer.contents = fallback
+                        }
+                        let expectedURL = provider.url.standardizedFileURL
+                        let jobKey = "\(expectedURL.path)#\(idx)@\(desiredPDFBucket)"
+                        if !inflightPDFPageRenders.contains(jobKey) {
+                            inflightPDFPageRenders.insert(jobKey)
+                            provider.renderPageAsync(pageIndex: idx, bucket: desiredPDFBucket) { [weak self] img in
+                                guard let self else { return }
+                                self.inflightPDFPageRenders.remove(jobKey)
+                                guard self.documentURL?.standardizedFileURL == expectedURL,
+                                      let targetNode = self.pageCardNodes[idx],
+                                      let img else { return }
+                                CATransaction.begin()
+                                CATransaction.setDisableActions(true)
+                                targetNode.pdfContentLayer.contents = img
+                                CATransaction.commit()
+                                self.pageCardPDFBuckets[idx] = desiredPDFBucket
+                            }
+                        }
+                    }
+                }
+            } else {
+                node.pdfContentLayer.isHidden = true
+                node.pdfContentLayer.contents = nil
+                if guide == .none {
+                    node.guideClipLayer.isHidden = true
+                    node.tileLayer.contents = nil
+                } else if isNew || geometryChanged || guideImageChanged {
+                    node.guideClipLayer.isHidden = false
+                    let countX = max(1, Int(ceil((rect.width + blockWorldSize) / blockWorldSize)))
+                    let countY = max(1, Int(ceil((rect.height + blockWorldSize) / blockWorldSize)))
+                    node.repX.bounds = CGRect(origin: .zero, size: rect.size)
+                    node.repX.instanceCount = countX
+                    node.repX.instanceTransform = CATransform3DMakeTranslation(blockWorldSize, 0, 0)
+                    node.repY.bounds = CGRect(origin: .zero, size: rect.size)
+                    node.repY.instanceCount = countY
+                    node.repY.instanceTransform = CATransform3DMakeTranslation(0, blockWorldSize, 0)
+                    node.tileLayer.contentsScale = pagedGuideRasterScale
+                    node.tileLayer.contents = pagedGuideImage
+                    node.tileLayer.bounds = CGRect(x: 0, y: 0, width: blockWorldSize, height: blockWorldSize)
+                    node.tileLayer.position = pagedGuideTileOrigin
+                }
             }
 
             let showLabel = count > 1 && camera.zoom >= 0.35
@@ -1316,10 +1387,12 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
 
         for (idx, node) in pageCardNodes where !visibleIndices.contains(idx) {
+            node.pdfContentLayer.contents = nil
             node.tileLayer.contents = nil
             node.cardLayer.removeFromSuperlayer()
             node.labelLayer.removeFromSuperlayer()
             pageCardNodes.removeValue(forKey: idx)
+            pageCardPDFBuckets.removeValue(forKey: idx)
         }
 
         CATransaction.commit()

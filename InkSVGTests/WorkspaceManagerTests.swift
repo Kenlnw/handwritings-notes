@@ -1,3 +1,4 @@
+import PDFKit
 import XCTest
 @testable import InkSVG
 
@@ -247,5 +248,39 @@ final class WorkspaceManagerTests: XCTestCase {
 
         let created = manager.createNote(in: blockingFile, preferredName: "Fail")
         XCTAssertNil(created)
+    }
+
+    func testWorkspaceManagerListsRenamesDuplicatesAndImportsPDFs() async throws {
+        let sourceDir = tempDir.appendingPathComponent("PDFSource", isDirectory: true)
+        let workspaceDir = tempDir.appendingPathComponent("PDFWorkspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: workspaceDir, withIntermediateDirectories: true)
+
+        let srcPDF = sourceDir.appendingPathComponent("Slides.pdf")
+        let pageBounds = CGRect(x: 0, y: 0, width: 640, height: 360)
+        try UIGraphicsPDFRenderer(bounds: pageBounds).writePDF(to: srcPDF) { ctx in
+            ctx.beginPage(withBounds: pageBounds, pageInfo: [:])
+        }
+
+        let manager = WorkspaceManager(
+            rootURL: workspaceDir,
+            userDefaults: defaults,
+            bookmarkKey: "bookmark",
+            autoRestore: false
+        )
+
+        let imported = await manager.importSVGs(from: [srcPDF])
+        let importedURL = try XCTUnwrap(imported)
+        XCTAssertEqual(importedURL.pathExtension.lowercased(), "pdf")
+        XCTAssertTrue(manager.allSVGURLs().contains { $0.standardizedFileURL == importedURL.standardizedFileURL })
+
+        let doc = try WorkspaceManager.readNoteOffMain(at: importedURL)
+        XCTAssertEqual(doc.pageLayout.pageCount, 1)
+
+        let renamed = try XCTUnwrap(manager.renameItem(at: importedURL, newName: "Lecture 1"))
+        XCTAssertEqual(renamed.lastPathComponent, "Lecture 1.pdf")
+
+        let duplicated = try XCTUnwrap(manager.duplicateItem(at: renamed))
+        XCTAssertEqual(duplicated.lastPathComponent, "Lecture 1 Copy.pdf")
     }
 }

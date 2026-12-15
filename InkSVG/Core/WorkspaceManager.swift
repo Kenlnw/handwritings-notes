@@ -265,8 +265,11 @@ final class WorkspaceManager: ObservableObject {
             if isDir {
                 let children = buildNodes(in: item)
                 folders.append(FileNode(url: item, name: name, isDirectory: true, children: children))
-            } else if item.pathExtension.lowercased() == "svg" {
-                files.append(FileNode(url: item, name: name, isDirectory: false, children: []))
+            } else {
+                let ext = item.pathExtension.lowercased()
+                if ext == "svg" || ext == "pdf" {
+                    files.append(FileNode(url: item, name: name, isDirectory: false, children: []))
+                }
             }
         }
 
@@ -291,6 +294,9 @@ final class WorkspaceManager: ObservableObject {
     }
 
     nonisolated static func readNoteOffMain(at url: URL) throws -> NoteDocument {
+        if url.isPDFDocument {
+            return try PDFAnnotationCodec.read(from: url)
+        }
         let text = try String(contentsOf: url, encoding: .utf8)
         return SVGCodec.parse(text)
     }
@@ -301,6 +307,9 @@ final class WorkspaceManager: ObservableObject {
 
     @discardableResult
     nonisolated internal static func writeDocumentToDisk(_ doc: NoteDocument, to url: URL) -> Bool {
+        if url.isPDFDocument {
+            return PDFAnnotationCodec.write(doc, to: url)
+        }
         let svg = SVGCodec.serialize(doc)
         let dir = url.deletingLastPathComponent()
         do {
@@ -344,7 +353,7 @@ final class WorkspaceManager: ObservableObject {
 
         let targetURL: URL
         if let preferredName, !preferredName.trimmingCharacters(in: .whitespaces).isEmpty {
-            let clean = Self.sanitizedSVGName(preferredName)
+            let clean = Self.sanitizedFileName(preferredName, requiredExtension: "svg")
             targetURL = Self.uniqueURL(in: targetDir, fileName: clean, fm: fm)
         } else {
             var idx = 1
@@ -378,9 +387,10 @@ final class WorkspaceManager: ObservableObject {
     func renameItem(at url: URL, newName: String) -> URL? {
         saveCoordinator.waitUntilIdle()
         let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let requiredExt = url.isPDFDocument ? "pdf" : "svg"
         let clean = isDir
             ? newName.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
-            : Self.sanitizedSVGName(newName)
+            : Self.sanitizedFileName(newName, requiredExtension: requiredExt)
         guard !clean.isEmpty else { return nil }
 
         let dest = url.deletingLastPathComponent().appendingPathComponent(clean, isDirectory: isDir)
@@ -427,7 +437,8 @@ final class WorkspaceManager: ObservableObject {
         saveCoordinator.waitUntilIdle()
         let dir = url.deletingLastPathComponent()
         let stem = (url.lastPathComponent as NSString).deletingPathExtension
-        let copyURL = Self.uniqueURL(in: dir, fileName: "\(stem) Copy.svg", fm: fm)
+        let ext = url.isPDFDocument ? "pdf" : "svg"
+        let copyURL = Self.uniqueURL(in: dir, fileName: "\(stem) Copy.\(ext)", fm: fm)
         do {
             try fm.copyItem(at: url, to: copyURL)
             refreshTree()
@@ -443,11 +454,32 @@ final class WorkspaceManager: ObservableObject {
         defer {
             if accessed { sourceURL.stopAccessingSecurityScopedResource() }
         }
+        let targetDir = folderURL ?? rootURL
+        if sourceURL.isPDFDocument {
+            guard let data = try? Data(contentsOf: sourceURL) else {
+                return nil
+            }
+            let dest = Self.uniqueURL(
+                in: targetDir,
+                fileName: Self.sanitizedFileName(sourceURL.lastPathComponent, requiredExtension: "pdf"),
+                fm: fm
+            )
+            do {
+                try data.write(to: dest, options: .atomic)
+                refreshTree()
+                return dest
+            } catch {
+                return nil
+            }
+        }
         guard let text = try? String(contentsOf: sourceURL, encoding: .utf8) else {
             return nil
         }
-        let targetDir = folderURL ?? rootURL
-        let dest = Self.uniqueURL(in: targetDir, fileName: Self.sanitizedSVGName(sourceURL.lastPathComponent), fm: fm)
+        let dest = Self.uniqueURL(
+            in: targetDir,
+            fileName: Self.sanitizedFileName(sourceURL.lastPathComponent, requiredExtension: "svg"),
+            fm: fm
+        )
         do {
             try text.write(to: dest, atomically: true, encoding: .utf8)
             refreshTree()
@@ -471,13 +503,24 @@ final class WorkspaceManager: ObservableObject {
             let localFM = FileManager.default
             var lastDest: URL?
             for sourceURL in sourceURLs {
-                guard let text = try? String(contentsOf: sourceURL, encoding: .utf8) else {
-                    continue
-                }
-                let fileName = Self.sanitizedSVGName(sourceURL.lastPathComponent)
-                let dest = Self.uniqueURL(in: targetDir, fileName: fileName, fm: localFM)
-                if (try? text.write(to: dest, atomically: true, encoding: .utf8)) != nil {
-                    lastDest = dest
+                if sourceURL.isPDFDocument {
+                    guard let data = try? Data(contentsOf: sourceURL) else {
+                        continue
+                    }
+                    let fileName = Self.sanitizedFileName(sourceURL.lastPathComponent, requiredExtension: "pdf")
+                    let dest = Self.uniqueURL(in: targetDir, fileName: fileName, fm: localFM)
+                    if (try? data.write(to: dest, options: .atomic)) != nil {
+                        lastDest = dest
+                    }
+                } else {
+                    guard let text = try? String(contentsOf: sourceURL, encoding: .utf8) else {
+                        continue
+                    }
+                    let fileName = Self.sanitizedFileName(sourceURL.lastPathComponent, requiredExtension: "svg")
+                    let dest = Self.uniqueURL(in: targetDir, fileName: fileName, fm: localFM)
+                    if (try? text.write(to: dest, atomically: true, encoding: .utf8)) != nil {
+                        lastDest = dest
+                    }
                 }
             }
             return lastDest
@@ -496,20 +539,23 @@ final class WorkspaceManager: ObservableObject {
         return url.lastPathComponent
     }
 
-    nonisolated private static func sanitizedSVGName(_ raw: String) -> String {
+    nonisolated private static func sanitizedFileName(_ raw: String, requiredExtension: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "/", with: "-")
         let base = trimmed.isEmpty ? "Untitled" : trimmed
-        return base.lowercased().hasSuffix(".svg") ? base : "\(base).svg"
+        let suffix = ".\(requiredExtension)"
+        return base.lowercased().hasSuffix(suffix.lowercased()) ? base : "\(base)\(suffix)"
     }
 
     nonisolated private static func uniqueURL(in dir: URL, fileName: String, fm: FileManager = .default) -> URL {
         var candidate = dir.appendingPathComponent(fileName)
         if !fm.fileExists(atPath: candidate.path) { return candidate }
         let stem = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        let suffix = ext.isEmpty ? "" : ".\(ext)"
         var idx = 2
         while fm.fileExists(atPath: candidate.path) {
-            candidate = dir.appendingPathComponent("\(stem) \(idx).svg")
+            candidate = dir.appendingPathComponent("\(stem) \(idx)\(suffix)")
             idx += 1
         }
         return candidate

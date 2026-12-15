@@ -41,7 +41,7 @@ struct SVGImportPicker: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.svg])
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.svg, .pdf])
         picker.allowsMultipleSelection = true
         picker.delegate = context.coordinator
         return picker

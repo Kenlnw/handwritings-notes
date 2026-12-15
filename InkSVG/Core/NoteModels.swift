@@ -416,6 +416,12 @@ enum PageOrientation: String, Codable, Hashable, CaseIterable {
     }
 }
 
+extension URL {
+    var isPDFDocument: Bool {
+        pathExtension.lowercased() == "pdf"
+    }
+}
+
 struct PageLayout: Equatable, Hashable {
     var mode: PaperMode
     var preset: PagePreset
@@ -424,6 +430,7 @@ struct PageLayout: Equatable, Hashable {
     var pageHeight: CGFloat
     var pageGap: CGFloat
     var pageCount: Int
+    var pageRects: [CGRect]? = nil
 
     static let infinite = PageLayout(
         mode: .infinite,
@@ -432,7 +439,8 @@ struct PageLayout: Equatable, Hashable {
         pageWidth: 794,
         pageHeight: 1123,
         pageGap: 48,
-        pageCount: 1
+        pageCount: 1,
+        pageRects: nil
     )
 
     static func paged(
@@ -453,7 +461,38 @@ struct PageLayout: Equatable, Hashable {
             pageWidth: size.width,
             pageHeight: size.height,
             pageGap: max(0, pageGap),
-            pageCount: max(1, pageCount)
+            pageCount: max(1, pageCount),
+            pageRects: nil
+        )
+    }
+
+    static func fromPageSizes(_ sizes: [CGSize], pageGap: CGFloat = 32) -> PageLayout {
+        let gap = max(0, pageGap)
+        guard !sizes.isEmpty else {
+            return .paged(preset: .a4, orientation: .portrait, pageCount: 1, pageGap: gap)
+        }
+        let maxWidth = max(120, sizes.map { max(1, $0.width) }.max() ?? 794)
+        var rects: [CGRect] = []
+        rects.reserveCapacity(sizes.count)
+        var runningY: CGFloat = 0
+        for size in sizes {
+            let w = max(1, size.width)
+            let h = max(1, size.height)
+            let x = (maxWidth - w) * 0.5
+            rects.append(CGRect(x: x, y: runningY, width: w, height: h))
+            runningY += h + gap
+        }
+        let first = sizes[0]
+        let (preset, orientation) = inferPresetAndOrientation(width: max(1, first.width), height: max(1, first.height))
+        return PageLayout(
+            mode: .paged,
+            preset: preset,
+            orientation: orientation,
+            pageWidth: maxWidth,
+            pageHeight: max(1, first.height),
+            pageGap: gap,
+            pageCount: rects.count,
+            pageRects: rects
         )
     }
 
@@ -466,6 +505,9 @@ struct PageLayout: Equatable, Hashable {
     }
 
     var totalHeight: CGFloat {
+        if let rects = pageRects, !rects.isEmpty {
+            return rects.last?.maxY ?? 0
+        }
         let count = max(1, pageCount)
         return CGFloat(count) * pageHeight + CGFloat(max(0, count - 1)) * pageGap
     }
@@ -475,15 +517,39 @@ struct PageLayout: Equatable, Hashable {
     }
 
     func pageOriginY(for index: Int) -> CGFloat {
-        CGFloat(max(0, index)) * stride
+        if let rects = pageRects, !rects.isEmpty {
+            let clamped = min(rects.count - 1, max(0, index))
+            return rects[clamped].minY
+        }
+        return CGFloat(max(0, index)) * stride
     }
 
     func pageRect(for index: Int) -> CGRect {
-        CGRect(x: 0, y: pageOriginY(for: index), width: pageWidth, height: pageHeight)
+        if let rects = pageRects, !rects.isEmpty {
+            let clamped = min(rects.count - 1, max(0, index))
+            return rects[clamped]
+        }
+        return CGRect(x: 0, y: pageOriginY(for: index), width: pageWidth, height: pageHeight)
     }
 
     func pageIndex(containing point: CGPoint) -> Int? {
         guard isPaged else { return nil }
+        if let rects = pageRects, !rects.isEmpty {
+            var lo = 0
+            var hi = rects.count - 1
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                let r = rects[mid]
+                if point.y < r.minY {
+                    hi = mid - 1
+                } else if point.y > r.maxY {
+                    lo = mid + 1
+                } else {
+                    return r.contains(point) ? mid : nil
+                }
+            }
+            return nil
+        }
         guard point.x >= 0, point.x <= pageWidth, point.y >= 0 else { return nil }
         let idx = Int(floor(point.y / max(1, stride)))
         guard idx >= 0, idx < max(1, pageCount) else { return nil }
@@ -493,10 +559,37 @@ struct PageLayout: Equatable, Hashable {
     }
 
     func nearestPageIndex(forWorldY y: CGFloat) -> Int {
+        if let rects = pageRects, !rects.isEmpty {
+            if rects.count == 1 || y <= rects[0].maxY {
+                return 0
+            }
+            if y >= rects[rects.count - 1].minY {
+                return rects.count - 1
+            }
+            var lo = 0
+            var hi = rects.count - 1
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                let splitY = (rects[mid].maxY + rects[mid + 1].minY) * 0.5
+                if y < splitY {
+                    hi = mid
+                } else {
+                    lo = mid + 1
+                }
+            }
+            return lo
+        }
         let count = max(1, pageCount)
         if y <= 0 { return 0 }
         let idx = Int(floor((y + pageGap * 0.5) / max(1, stride)))
         return min(count - 1, max(0, idx))
+    }
+
+    func visiblePageRange(inWorldY range: ClosedRange<CGFloat>) -> ClosedRange<Int> {
+        let count = max(1, pageCount)
+        let minIdx = max(0, nearestPageIndex(forWorldY: range.lowerBound) - 1)
+        let maxIdx = min(count - 1, nearestPageIndex(forWorldY: range.upperBound) + 1)
+        return minIdx...max(minIdx, maxIdx)
     }
 
     static func inferPresetAndOrientation(width: CGFloat, height: CGFloat) -> (PagePreset, PageOrientation) {

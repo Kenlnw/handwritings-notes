@@ -23,6 +23,7 @@ struct PageManagerView: View {
     var elementsVersion: Int
     var currentPageIndex: Int
     var isReadMode: Bool
+    var pdfURL: URL? = nil
     var onSelectPage: (Int) -> Void
     var onAddPage: () -> Void
     var onInsertBefore: (Int) -> Void
@@ -41,10 +42,9 @@ struct PageManagerView: View {
         max(1, document.pageLayout.pageCount)
     }
 
-    private var aspectRatio: CGFloat {
-        let w = max(1, document.pageLayout.pageWidth)
-        let h = max(1, document.pageLayout.pageHeight)
-        return w / h
+    private func cardAspectRatio(for idx: Int) -> CGFloat {
+        let r = document.pageLayout.pageRect(for: idx)
+        return max(1, r.width) / max(1, r.height)
     }
 
     var body: some View {
@@ -109,7 +109,7 @@ struct PageManagerView: View {
                             .tint(.secondary)
                     }
                 }
-                .aspectRatio(aspectRatio, contentMode: .fit)
+                .aspectRatio(cardAspectRatio(for: idx), contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)
@@ -198,6 +198,7 @@ struct PageManagerView: View {
             if left >= 0 { order.append(left) }
         }
 
+        let pdfProvider = pdfURL.map { PDFPageBackgroundProvider(url: $0) }
         let buckets = await Task.detached(priority: .userInitiated) {
             PDFExporter.bucketElementsByPage(in: docSnapshot)
         }.value
@@ -211,7 +212,8 @@ struct PageManagerView: View {
                     doc: docSnapshot,
                     pageIndex: idx,
                     targetWidth: 220,
-                    prebucketedElements: pageElements
+                    prebucketedElements: pageElements,
+                    pdfProvider: pdfProvider
                 )
             }.value
             if Task.isCancelled { break }

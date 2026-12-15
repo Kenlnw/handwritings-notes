@@ -6,6 +6,7 @@ struct FloatingToolbar: View {
     @Binding var colorHex: String
     @Binding var strokeSize: CGFloat
     var bgColor: PaperBg
+    var allowImages: Bool = true
     var onPasteImage: () -> Void
     var onPickPhotoLibrary: () -> Void
     var onPickImageFile: () -> Void
@@ -43,23 +44,25 @@ struct FloatingToolbar: View {
                     .accessibilityLabel(item.label)
                 }
 
-                Menu {
-                    Button(action: onPasteImage) {
-                        Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                if allowImages {
+                    Menu {
+                        Button(action: onPasteImage) {
+                            Label("Paste from Clipboard", systemImage: "doc.on.clipboard")
+                        }
+                        Button(action: onPickPhotoLibrary) {
+                            Label("Photo Library…", systemImage: "photo.on.rectangle")
+                        }
+                        Button(action: onPickImageFile) {
+                            Label("Choose from Files…", systemImage: "folder")
+                        }
+                    } label: {
+                        Image(systemName: "photo.badge.plus")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 38, height: 38)
+                            .foregroundStyle(Color.primary)
                     }
-                    Button(action: onPickPhotoLibrary) {
-                        Label("Photo Library…", systemImage: "photo.on.rectangle")
-                    }
-                    Button(action: onPickImageFile) {
-                        Label("Choose from Files…", systemImage: "folder")
-                    }
-                } label: {
-                    Image(systemName: "photo.badge.plus")
-                        .font(.system(size: 16, weight: .medium))
-                        .frame(width: 38, height: 38)
-                        .foregroundStyle(Color.primary)
+                    .accessibilityLabel("Insert Image")
                 }
-                .accessibilityLabel("Insert Image")
 
                 Divider().frame(height: 24).padding(.horizontal, 2)
 

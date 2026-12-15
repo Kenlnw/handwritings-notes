@@ -15,6 +15,10 @@ struct ContentView: View {
         loadState.activeURL
     }
 
+    private var isActivePDF: Bool {
+        activeURL?.isPDFDocument == true
+    }
+
     @State private var tool: ToolType = .pen
     @State private var colorHex: String = "#1E293B"
     @State private var strokeSize: CGFloat = 4.5
@@ -126,6 +130,7 @@ struct ContentView: View {
                         TopBarView(
                             noteDisplayPath: activeURL.map { workspace.relativePath(for: $0) } ?? "Untitled.svg",
                             activeURL: activeURL,
+                            isPDF: isActivePDF,
                             pencilOnly: $pencilOnly,
                             isReadMode: $isReadMode,
                             bgColor: $document.bgColor,
@@ -239,6 +244,7 @@ struct ContentView: View {
                                 colorHex: $colorHex,
                                 strokeSize: $strokeSize,
                                 bgColor: document.bgColor,
+                                allowImages: !isActivePDF,
                                 onPasteImage: { handlePasteImage(viewport: geo.size) },
                                 onPickPhotoLibrary: { showPhotoPicker = true },
                                 onPickImageFile: { showImageFilePicker = true }
@@ -277,7 +283,8 @@ struct ContentView: View {
                     document: document,
                     elementsVersion: elementsVersion,
                     currentPageIndex: currentPageIndex(viewport: geo.size),
-                    isReadMode: isReadMode,
+                    isReadMode: isReadMode || isActivePDF,
+                    pdfURL: isActivePDF ? activeURL : nil,
                     onSelectPage: { idx in
                         scrollToPage(idx, viewport: geo.size)
                     },
@@ -521,8 +528,12 @@ struct ContentView: View {
                 } else {
                     camera = Geometry.computeFitCamera(elements: loaded.elements, viewportSize: viewport, padding: 90)
                 }
-            case .failure:
-                showToast("Could not open \(url.lastPathComponent)")
+            case .failure(let error):
+                if case PDFCodecError.locked = error {
+                    showToast("PDF is password-protected")
+                } else {
+                    showToast("Could not open \(url.lastPathComponent)")
+                }
             }
         }
     }
@@ -632,6 +643,7 @@ struct ContentView: View {
     }
 
     private func handlePasteImage(viewport: CGSize) {
+        guard !isActivePDF else { return }
         if let pasted = UIPasteboard.general.image {
             insertImage(pasted, viewport: viewport)
         } else {
@@ -644,12 +656,12 @@ struct ContentView: View {
     }
 
     private func insertImages(_ rawImages: [UIImage], viewport: CGSize) {
-        guard !rawImages.isEmpty else { return }
+        guard !isActivePDF, !rawImages.isEmpty else { return }
         insertPreparedImages(viewport: viewport) { rawImages }
     }
 
     private func insertImageURLs(_ urls: [URL], viewport: CGSize) {
-        guard !urls.isEmpty else { return }
+        guard !isActivePDF, !urls.isEmpty else { return }
         let accessedURLs = urls.filter { $0.startAccessingSecurityScopedResource() }
         insertPreparedImages(viewport: viewport) {
             defer {
@@ -761,8 +773,9 @@ struct ContentView: View {
         saveTask?.cancel()
         guard loadState.canMutateCurrentNote(), let url = activeURL else { return }
         let docSnapshot = document
+        let debounceNs: UInt64 = url.isPDFDocument ? 1_800_000_000 : 1_200_000_000
         saveTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            try? await Task.sleep(nanoseconds: debounceNs)
             guard !Task.isCancelled else { return }
             saveTask = nil
             workspace.writeNoteAsync(docSnapshot, to: url)

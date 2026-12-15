@@ -111,14 +111,15 @@ enum PDFExporter {
         doc: NoteDocument,
         pageIndex: Int,
         targetWidth: CGFloat = 220,
-        prebucketedElements: [CanvasElement]? = nil
+        prebucketedElements: [CanvasElement]? = nil,
+        pdfProvider: PDFPageBackgroundProvider? = nil
     ) -> UIImage {
         let layout = doc.pageLayout
-        let pw = max(1, layout.pageWidth)
-        let ph = max(1, layout.pageHeight)
+        let worldPageRect = layout.pageRect(for: pageIndex)
+        let pw = max(1, worldPageRect.width)
+        let ph = max(1, worldPageRect.height)
         let scale = targetWidth / pw
         let thumbSize = CGSize(width: targetWidth, height: max(1, round(ph * scale)))
-        let worldPageRect = layout.pageRect(for: pageIndex)
 
         let format = UIGraphicsImageRendererFormat()
         format.scale = 2.0
@@ -127,17 +128,24 @@ enum PDFExporter {
 
         return renderer.image { rendererCtx in
             let ctx = rendererCtx.cgContext
-            ctx.setFillColor(doc.bgColor.uiColor.cgColor)
+            ctx.setFillColor(pdfProvider != nil ? UIColor.white.cgColor : doc.bgColor.uiColor.cgColor)
             ctx.fill(CGRect(origin: .zero, size: thumbSize))
 
             ctx.saveGState()
             ctx.scaleBy(x: scale, y: scale)
 
             let localPageRect = CGRect(x: 0, y: 0, width: pw, height: ph)
-            drawGuides(in: ctx, rect: localPageRect, guide: doc.guide, bgColor: doc.bgColor)
+            if let pdfProvider {
+                let maxPx = max(256, Int(ceil(max(pw, ph) * scale * 2.0)))
+                if let bgCG = pdfProvider.renderPageSync(pageIndex: pageIndex, maxPixelSize: maxPx) {
+                    UIImage(cgImage: bgCG).draw(in: localPageRect)
+                }
+            } else {
+                drawGuides(in: ctx, rect: localPageRect, guide: doc.guide, bgColor: doc.bgColor)
+            }
 
             ctx.clip(to: localPageRect)
-            ctx.translateBy(x: 0, y: -worldPageRect.minY)
+            ctx.translateBy(x: -worldPageRect.minX, y: -worldPageRect.minY)
 
             let pageEls = prebucketedElements ?? PageOperations.elements(onPage: pageIndex, in: doc)
             for el in pageEls {

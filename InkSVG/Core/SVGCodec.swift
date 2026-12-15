@@ -371,12 +371,18 @@ enum SVGCodec {
             return CGFloat(d)
         }
 
-        private func estimateRawBounds(_ d: String) -> CGRect {
+        private func estimateRawBounds(_ d: String, strokeWidth: CGFloat) -> CGRect {
+            let pad = strokeWidth * 0.75
             let parsedPath = Geometry.parseBasicSVGPathD(d)
             if !parsedPath.isEmpty {
                 let box = parsedPath.boundingBoxOfPath
                 if !box.isNull, box.minX.isFinite, box.minY.isFinite, box.width.isFinite, box.height.isFinite {
-                    return CGRect(x: box.minX, y: box.minY, width: max(4, box.width), height: max(4, box.height))
+                    return CGRect(
+                        x: box.minX - pad,
+                        y: box.minY - pad,
+                        width: max(4, box.width + pad * 2),
+                        height: max(4, box.height + pad * 2)
+                    )
                 }
             }
             guard let regex = Self.numberRegex else {
@@ -400,7 +406,12 @@ enum SVGCodec {
                 idx += 2
             }
             guard minX.isFinite else { return CGRect(x: 0, y: 0, width: 100, height: 100) }
-            return CGRect(x: minX, y: minY, width: max(4, maxX - minX), height: max(4, maxY - minY))
+            return CGRect(
+                x: minX - pad,
+                y: minY - pad,
+                width: max(4, (maxX - minX) + pad * 2),
+                height: max(4, (maxY - minY) + pad * 2)
+            )
         }
 
         func parser(
@@ -557,7 +568,7 @@ enum SVGCodec {
                     bounds: .zero
                 )
                 if let finalRawD {
-                    stroke.bounds = estimateRawBounds(finalRawD)
+                    stroke.bounds = estimateRawBounds(finalRawD, strokeWidth: width)
                 } else {
                     stroke.bounds = Geometry.computeStrokeBounds(stroke)
                 }

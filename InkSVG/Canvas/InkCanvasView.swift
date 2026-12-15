@@ -1810,12 +1810,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     }
 
     private func tileIntersectsAnyPage(_ tileWorldRect: CGRect, layout: PageLayout) -> Bool {
-        guard layout.isPaged,
-              let range = layout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY) else {
-            return false
-        }
+        guard layout.isPaged else { return false }
+        let range = layout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY)
         return range.contains { idx in
-            idx >= 0 && idx < layout.pageCount && layout.pageRect(at: idx).intersects(tileWorldRect)
+            idx >= 0 && idx < layout.pageCount && layout.pageRect(for: idx).intersects(tileWorldRect)
         }
     }
 

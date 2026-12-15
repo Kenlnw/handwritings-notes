@@ -551,12 +551,11 @@ final class PDFPageBackgroundProvider {
         lodZoom: CGFloat,
         screenScale: CGFloat
     ) -> CGImage? {
-        guard let range = pageLayout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY) else {
-            return nil
-        }
+        guard pageLayout.isPaged else { return nil }
+        let range = pageLayout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY)
 
         let intersectingPages = range.filter { idx in
-            idx >= 0 && idx < pageLayout.pageCount && pageLayout.pageRect(at: idx).intersects(tileWorldRect)
+            idx >= 0 && idx < pageLayout.pageCount && pageLayout.pageRect(for: idx).intersects(tileWorldRect)
         }
         guard !intersectingPages.isEmpty else { return nil }
 
@@ -587,7 +586,7 @@ final class PDFPageBackgroundProvider {
             guard pageIndex >= 0, pageIndex < doc.pageCount, let page = doc.page(at: pageIndex) else {
                 continue
             }
-            let pageRect = pageLayout.pageRect(at: pageIndex)
+            let pageRect = pageLayout.pageRect(for: pageIndex)
             let pageTileRect = CGRect(
                 x: (pageRect.minX - tileWorldRect.minX) * lodZoom,
                 y: (tileWorldRect.maxY - pageRect.maxY) * lodZoom,
@@ -595,7 +594,7 @@ final class PDFPageBackgroundProvider {
                 height: pageRect.height * lodZoom
             )
             ctx.saveGState()
-            let corner = min(4.0 * lodZoom, min(pageTileRect.width, pageTileRect.height) * 0.5)
+            let corner = max(0, min(4.0 * lodZoom, min(pageTileRect.width, pageTileRect.height) * 0.499))
             let clipPath = CGPath(
                 roundedRect: pageTileRect,
                 cornerWidth: corner,

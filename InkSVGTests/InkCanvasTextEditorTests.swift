@@ -4,6 +4,13 @@ import XCTest
 
 @MainActor
 final class InkCanvasTextEditorTests: XCTestCase {
+    private var retainedCoordinator: InkCanvasRepresentable.Coordinator?
+
+    override func tearDown() {
+        retainedCoordinator = nil
+        super.tearDown()
+    }
+
     private func makeCanvas(
         documentURL: URL,
         onCommit: @escaping ([CanvasElement]) -> Void
@@ -27,8 +34,10 @@ final class InkCanvasTextEditorTests: XCTestCase {
             onAddPage: {}
         )
         let coordinator = representable.makeCoordinator()
+        retainedCoordinator = coordinator
         let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         view.coordinator = coordinator
+        XCTAssertNotNil(view.coordinator)
         view.syncFromSwiftUI(
             documentURL: documentURL,
             elements: [],

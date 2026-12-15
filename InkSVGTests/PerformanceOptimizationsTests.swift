@@ -31,41 +31,62 @@ final class PerformanceOptimizationsTests: XCTestCase {
         super.tearDown()
     }
 
-    func testInkTileGridRangesAndClamping() {
-        let grid = InkTileGrid(
-            origin: CGPoint(x: -100, y: -100),
-            size: CGSize(width: 1000, height: 800),
-            tileSize: 384
-        )
-        XCTAssertEqual(grid.cols, 3)
-        XCTAssertEqual(grid.rows, 3)
-        XCTAssertEqual(grid.localRect(col: 2, row: 2), CGRect(x: 768, y: 768, width: 232, height: 32))
+    func testWorldTileGridLODAndRanges() {
+        XCTAssertEqual(WorldTileGrid.lodLevel(forZoom: 1.0), 0)
+        XCTAssertEqual(WorldTileGrid.lodZoom(forLevel: 0), 1.0, accuracy: 0.001)
+        XCTAssertEqual(WorldTileGrid.lodLevel(forZoom: 2.0), 2)
+        XCTAssertEqual(WorldTileGrid.lodZoom(forLevel: 2), 2.0, accuracy: 0.001)
+        XCTAssertEqual(WorldTileGrid.lodLevel(forZoom: 0.5), -2)
 
-        let camera = CameraState(offset: .zero, zoom: 1.0)
-        let offGrid = grid.tileRange(
-            forWorldRect: CGRect(x: 2000, y: 2000, width: 50, height: 50),
-            camera: camera
+        let grid = WorldTileGrid(tilePoints: 384)
+        XCTAssertEqual(
+            grid.worldRect(for: WorldTileKey(col: 1, row: 2, lodLevel: 0)),
+            CGRect(x: 384, y: 768, width: 384, height: 384)
         )
-        XCTAssertNil(offGrid)
 
         let firstTile = grid.tileRange(
-            forWorldRect: CGRect(x: -20, y: -20, width: 80, height: 80),
-            camera: camera
+            forWorldRect: CGRect(x: 10, y: 10, width: 40, height: 40),
+            lodLevel: 0
         )
         XCTAssertEqual(firstTile?.cols, 0...0)
         XCTAssertEqual(firstTile?.rows, 0...0)
 
         let spanning = grid.tileRange(
-            forWorldRect: CGRect(x: 270, y: 270, width: 40, height: 40),
-            camera: camera
+            forWorldRect: CGRect(x: 370, y: 370, width: 30, height: 30),
+            lodLevel: 0
         )
         XCTAssertEqual(spanning?.cols, 0...1)
         XCTAssertEqual(spanning?.rows, 0...1)
+
+        func makeStroke(_ id: String, _ x: CGFloat, _ y: CGFloat) -> CanvasElement {
+            var s = StrokeElement(
+                id: id,
+                isHighlighter: false,
+                colorHex: "#1E293B",
+                width: 4,
+                opacity: 1.0,
+                points: [CGPoint(x: x, y: y), CGPoint(x: x + 40, y: y + 40)],
+                rawPathD: nil,
+                bounds: .zero
+            )
+            s.bounds = Geometry.computeStrokeBounds(s)
+            return .stroke(s)
+        }
+
+        let elements = [
+            makeStroke("a", 20, 20),
+            makeStroke("far", 2000, 2000),
+            makeStroke("b", 30, 30)
+        ]
+        let index = WorldSpatialIndex(elements: elements, cellSize: 512)
+        XCTAssertEqual(index.candidateIndices(in: CGRect(x: 0, y: 0, width: 200, height: 200)), [0, 2])
+        XCTAssertEqual(index.candidateIndices(in: CGRect(x: 0, y: 0, width: 40_000, height: 40_000)), [0, 1, 2])
     }
 
     @MainActor
     func testInkCanvasTiledRenderPopulatesOnlyTouchedTiles() {
         let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        view.renderTilesSynchronously = true
         var stroke = StrokeElement(
             id: "s1",
             isHighlighter: false,
@@ -94,7 +115,159 @@ final class PerformanceOptimizationsTests: XCTestCase {
             selectedIDs: []
         )
 
-        XCTAssertEqual(view.totalInkTileCount, 12)
+        XCTAssertEqual(view.totalInkTileCount, 1)
+        XCTAssertEqual(view.populatedInkTileCount, 1)
+    }
+
+    @MainActor
+    func testPanPreservesWorldInkTilesWithoutRerendering() {
+        let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        view.renderTilesSynchronously = true
+        var stroke = StrokeElement(
+            id: "s1",
+            isHighlighter: false,
+            colorHex: "#1E293B",
+            width: 4,
+            opacity: 1.0,
+            points: [CGPoint(x: 50, y: 50), CGPoint(x: 90, y: 90)],
+            rawPathD: nil,
+            bounds: .zero
+        )
+        stroke.bounds = Geometry.computeStrokeBounds(stroke)
+
+        view.syncFromSwiftUI(
+            documentURL: URL(fileURLWithPath: "/tmp/pan-cache.svg"),
+            elements: [.stroke(stroke)],
+            elementsVersion: 1,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .warm,
+            guide: .dots,
+            pageLayout: .infinite,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 4.5,
+            pencilOnly: true,
+            isReadMode: false,
+            selectedIDs: []
+        )
+
+        XCTAssertEqual(view.inkTileRenderCount, 1)
+        view.applyPanDeltaForTesting(dx: 250, dy: 220)
+        XCTAssertEqual(view.inkTileRenderCount, 1)
+        XCTAssertEqual(view.populatedInkTileCount, 1)
+    }
+
+    @MainActor
+    func testInfiniteGuidesPanDoesZeroBitmapRedraws() {
+        let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        view.syncFromSwiftUI(
+            documentURL: URL(fileURLWithPath: "/tmp/inf-guides.svg"),
+            elements: [],
+            elementsVersion: 1,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .warm,
+            guide: .dots,
+            pageLayout: .infinite,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 4.5,
+            pencilOnly: true,
+            isReadMode: false,
+            selectedIDs: []
+        )
+
+        XCTAssertEqual(view.infiniteGuidesBitmapRenderCount, 1)
+        view.applyPanDeltaForTesting(dx: 350, dy: 280)
+        view.applyPanDeltaForTesting(dx: -500, dy: -400)
+        XCTAssertEqual(view.infiniteGuidesBitmapRenderCount, 1)
+    }
+
+    @MainActor
+    func testPagedModeUsesGPUPageCardsAndSharesSingleGuideTile() {
+        let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        let layout = PageLayout.paged(preset: .a4, orientation: .portrait, pageCount: 5)
+        view.syncFromSwiftUI(
+            documentURL: URL(fileURLWithPath: "/tmp/paged-cards.svg"),
+            elements: [],
+            elementsVersion: 1,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .warm,
+            guide: .dots,
+            pageLayout: layout,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 4.5,
+            pencilOnly: true,
+            isReadMode: false,
+            selectedIDs: []
+        )
+
+        XCTAssertGreaterThanOrEqual(view.visiblePageCardCount, 1)
+        XCTAssertEqual(view.pagedGuidesBitmapRenderCount, 1)
+        view.applyPanDeltaForTesting(dx: 0, dy: -500)
+        XCTAssertEqual(view.pagedGuidesBitmapRenderCount, 1)
+    }
+
+    @MainActor
+    func testAsyncWorldTileRenderCompletesAndDropsStaleGenerations() {
+        let view = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
+        var strokeA = StrokeElement(
+            id: "a",
+            isHighlighter: false,
+            colorHex: "#1E293B",
+            width: 4,
+            opacity: 1.0,
+            points: [CGPoint(x: 50, y: 50), CGPoint(x: 90, y: 90)],
+            rawPathD: nil,
+            bounds: .zero
+        )
+        strokeA.bounds = Geometry.computeStrokeBounds(strokeA)
+
+        var strokeB = StrokeElement(
+            id: "b",
+            isHighlighter: false,
+            colorHex: "#1E293B",
+            width: 4,
+            opacity: 1.0,
+            points: [CGPoint(x: 450, y: 50), CGPoint(x: 490, y: 90)],
+            rawPathD: nil,
+            bounds: .zero
+        )
+        strokeB.bounds = Geometry.computeStrokeBounds(strokeB)
+
+        let url = URL(fileURLWithPath: "/tmp/async-tiles.svg")
+        view.syncFromSwiftUI(
+            documentURL: url,
+            elements: [.stroke(strokeA)],
+            elementsVersion: 1,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .warm,
+            guide: .dots,
+            pageLayout: .infinite,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 4.5,
+            pencilOnly: true,
+            isReadMode: false,
+            selectedIDs: []
+        )
+        view.syncFromSwiftUI(
+            documentURL: url,
+            elements: [.stroke(strokeB)],
+            elementsVersion: 2,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .warm,
+            guide: .dots,
+            pageLayout: .infinite,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 4.5,
+            pencilOnly: true,
+            isReadMode: false,
+            selectedIDs: []
+        )
+
+        view.waitForPendingTileRendersForTesting()
         XCTAssertEqual(view.populatedInkTileCount, 1)
     }
 

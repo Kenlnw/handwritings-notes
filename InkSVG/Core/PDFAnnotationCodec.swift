@@ -543,4 +543,98 @@ final class PDFPageBackgroundProvider {
             }
         }
     }
+
+    func renderTileSync(
+        tileWorldRect: CGRect,
+        pageLayout: PageLayout,
+        tilePoints: CGFloat,
+        lodZoom: CGFloat,
+        screenScale: CGFloat
+    ) -> CGImage? {
+        guard let range = pageLayout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY) else {
+            return nil
+        }
+
+        let intersectingPages = range.filter { idx in
+            idx >= 0 && idx < pageLayout.pageCount && pageLayout.pageRect(at: idx).intersects(tileWorldRect)
+        }
+        guard !intersectingPages.isEmpty else { return nil }
+
+        let pixelSize = max(1, Int(ceil(tilePoints * screenScale)))
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelSize,
+            height: pixelSize,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+        ctx.scaleBy(x: screenScale, y: screenScale)
+
+        lock.lock()
+        defer { lock.unlock() }
+        guard let doc = pdfDocument else { return nil }
+
+        var drewAny = false
+        for pageIndex in intersectingPages {
+            guard pageIndex >= 0, pageIndex < doc.pageCount, let page = doc.page(at: pageIndex) else {
+                continue
+            }
+            let pageRect = pageLayout.pageRect(at: pageIndex)
+            let pageTileRect = CGRect(
+                x: (pageRect.minX - tileWorldRect.minX) * lodZoom,
+                y: (tileWorldRect.maxY - pageRect.maxY) * lodZoom,
+                width: pageRect.width * lodZoom,
+                height: pageRect.height * lodZoom
+            )
+            ctx.saveGState()
+            let corner = min(4.0 * lodZoom, min(pageTileRect.width, pageTileRect.height) * 0.5)
+            let clipPath = CGPath(
+                roundedRect: pageTileRect,
+                cornerWidth: corner,
+                cornerHeight: corner,
+                transform: nil
+            )
+            ctx.addPath(clipPath)
+            ctx.clip()
+            ctx.setFillColor(UIColor.white.cgColor)
+            ctx.fill(pageTileRect)
+            ctx.translateBy(x: pageTileRect.minX, y: pageTileRect.minY)
+            ctx.scaleBy(x: lodZoom, y: lodZoom)
+            page.draw(with: .cropBox, to: ctx)
+            ctx.restoreGState()
+            drewAny = true
+        }
+
+        return drewAny ? ctx.makeImage() : nil
+    }
+
+    func renderTileAsync(
+        tileWorldRect: CGRect,
+        pageLayout: PageLayout,
+        tilePoints: CGFloat,
+        lodZoom: CGFloat,
+        screenScale: CGFloat,
+        completion: @escaping (CGImage?) -> Void
+    ) {
+        Self.renderQueue.async { [weak self] in
+            let img = self?.renderTileSync(
+                tileWorldRect: tileWorldRect,
+                pageLayout: pageLayout,
+                tilePoints: tilePoints,
+                lodZoom: lodZoom,
+                screenScale: screenScale
+            )
+            DispatchQueue.main.async {
+                completion(img)
+            }
+        }
+    }
 }

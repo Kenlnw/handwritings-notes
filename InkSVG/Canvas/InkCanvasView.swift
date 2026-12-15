@@ -259,7 +259,6 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private struct PageCardNode {
         let cardLayer: CALayer
-        let pdfContentLayer: CALayer
         let guideClipLayer: CALayer
         let repX: CAReplicatorLayer
         let repY: CAReplicatorLayer
@@ -331,9 +330,17 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     internal private(set) var infiniteGuidesBitmapRenderCount: Int = 0
 
     private var pageCardNodes: [Int: PageCardNode] = [:]
-    private var pageCardPDFBuckets: [Int: Int] = [:]
-    private var inflightPDFPageRenders: Set<String> = []
     private var pdfBackgroundProvider: PDFPageBackgroundProvider?
+    private var activePDFTileLOD: Int = 0
+    private var pdfTileContentGeneration: Int = 0
+    private var pdfTileLODGeneration: Int = 0
+    private var activePDFTileLayers: [WorldTileKey: CALayer] = [:]
+    private var emptyPDFTileKeys: Set<WorldTileKey> = []
+    private var inflightPDFTileKeys: Set<WorldTileKey> = []
+    private var pendingPDFLODTransitionKeys: Set<WorldTileKey> = []
+    private var pdfTileAccessOrder: [WorldTileKey: UInt64] = [:]
+    private var pdfTileAccessTick: UInt64 = 0
+    private let maxCachedPDFTiles = 48
     private var pagedGuideImage: CGImage?
     private var pagedGuideCacheKey: PagedGuideCacheKey?
     private var pagedGuideStep: CGFloat = 32
@@ -358,6 +365,14 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         activeInkTileLayers.count
     }
 
+    internal var populatedPDFTileCount: Int {
+        activePDFTileLayers.values.filter { $0.contents != nil }.count
+    }
+
+    internal var totalPDFTileCount: Int {
+        activePDFTileLayers.count
+    }
+
     // Live stroke incremental path cache
     private var liveStrokePrefixPath: CGMutablePath?
     private var liveStrokePrefixPointCount: Int = 0
@@ -368,12 +383,15 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     private var selectedNonImageBaseBounds: CGRect?
 
     // GPU-composited layer stack (bottom -> top):
-    // paper/desk bg -> guidesLayer (infinite) -> pageCardsContainerLayer (paged) -> imageContainerLayer -> inkLayer -> selectionPreviewLayer -> liveStrokeLayer -> overlays
+    // paper/desk bg -> guidesLayer (infinite) -> pageCardsContainerLayer (paged) -> pdfTilesLayer (PDF) -> imageContainerLayer -> inkLayer -> selectionPreviewLayer -> liveStrokeLayer -> overlays
     private let guidesLayer = CALayer()
     private let guidesReplicatorX = CAReplicatorLayer()
     private let guidesReplicatorY = CAReplicatorLayer()
     private let guidesTileLayer = CALayer()
     private let pageCardsContainerLayer = CALayer()
+    private let pdfTilesLayer = CALayer()
+    private let pdfFallbackContainer = CALayer()
+    private let pdfActiveContainer = CALayer()
     private let imageContainerLayer = CALayer()
     private let imagePagesMaskLayer = CAShapeLayer()
     private let inkLayer = CALayer()
@@ -412,6 +430,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     @objc private func handleMemoryWarning() {
         evictOffscreenInkTiles(keeping: visibleAndPrefetchTileKeys())
         emptyInkTileKeys.removeAll(keepingCapacity: true)
+        evictOffscreenPDFTiles(keeping: visibleAndPrefetchTileKeys(lodLevel: activePDFTileLOD))
+        emptyPDFTileKeys.removeAll(keepingCapacity: true)
         pdfBackgroundProvider?.clearCache()
     }
 
@@ -448,6 +468,18 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         pageCardsContainerLayer.position = .zero
         pageCardsContainerLayer.isHidden = true
         layer.addSublayer(pageCardsContainerLayer)
+
+        pdfTilesLayer.anchorPoint = .zero
+        pdfTilesLayer.position = .zero
+        pdfFallbackContainer.anchorPoint = .zero
+        pdfFallbackContainer.position = .zero
+        pdfFallbackContainer.zPosition = 0
+        pdfActiveContainer.anchorPoint = .zero
+        pdfActiveContainer.position = .zero
+        pdfActiveContainer.zPosition = 1
+        pdfTilesLayer.addSublayer(pdfFallbackContainer)
+        pdfTilesLayer.addSublayer(pdfActiveContainer)
+        layer.addSublayer(pdfTilesLayer)
 
         imagePagesMaskLayer.anchorPoint = .zero
         imagePagesMaskLayer.position = .zero
@@ -631,6 +663,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         guard bounds.size != lastLayoutSize else { return }
         lastLayoutSize = bounds.size
         rerenderGuidesLayer(forceInfiniteLayoutUpdate: true)
+        syncVisibleWorldPDFTiles()
         syncVisibleWorldInkTiles()
         updateVisibleImageLayers()
         updateSelectionOverlay()
@@ -724,6 +757,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             || (pageLayout.isPaged && pageCardNodes.isEmpty)
         if documentChanged || bgChanged || guideChanged || cameraChanged || layoutChanged || needsInitialGuides {
             rerenderGuidesLayer()
+        }
+        if documentChanged || layoutChanged {
+            invalidateAllPDFTiles(clearImmediately: documentChanged)
+        } else if cameraChanged {
+            handlePDFCameraSettled()
         }
         if elementsChanged {
             let isLocalEcho = pendingLocalCommitCount > 0
@@ -824,6 +862,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         let t = CGAffineTransform(translationX: camera.offset.x, y: camera.offset.y)
             .scaledBy(x: camera.zoom, y: camera.zoom)
         pageCardsContainerLayer.setAffineTransform(t)
+        pdfTilesLayer.setAffineTransform(t)
         imageContainerLayer.setAffineTransform(t)
         inkLayer.setAffineTransform(t)
         liveStrokeLayer.setAffineTransform(t)
@@ -1081,14 +1120,11 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         CATransaction.setDisableActions(true)
         pageCardsContainerLayer.isHidden = true
         for node in pageCardNodes.values {
-            node.pdfContentLayer.contents = nil
             node.tileLayer.contents = nil
             node.cardLayer.removeFromSuperlayer()
             node.labelLayer.removeFromSuperlayer()
         }
         pageCardNodes.removeAll(keepingCapacity: true)
-        pageCardPDFBuckets.removeAll(keepingCapacity: true)
-        inflightPDFPageRenders.removeAll(keepingCapacity: true)
         pagedGuideImage = nil
         pagedGuideCacheKey = nil
         CATransaction.commit()
@@ -1241,15 +1277,6 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 cardLayer.cornerRadius = 4
                 cardLayer.shadowColor = UIColor.black.cgColor
 
-                let pdfContentLayer = CALayer()
-                pdfContentLayer.cornerRadius = 4
-                pdfContentLayer.masksToBounds = true
-                pdfContentLayer.contentsGravity = .resize
-                pdfContentLayer.minificationFilter = .linear
-                pdfContentLayer.magnificationFilter = .linear
-                pdfContentLayer.isHidden = true
-                cardLayer.addSublayer(pdfContentLayer)
-
                 let guideClipLayer = CALayer()
                 guideClipLayer.cornerRadius = 4
                 guideClipLayer.masksToBounds = true
@@ -1279,7 +1306,6 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 pageCardsContainerLayer.addSublayer(labelLayer)
                 node = PageCardNode(
                     cardLayer: cardLayer,
-                    pdfContentLayer: pdfContentLayer,
                     guideClipLayer: guideClipLayer,
                     repX: repX,
                     repY: repY,
@@ -1289,14 +1315,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 pageCardNodes[idx] = node
             }
 
-            let screenMaxPx = max(rect.width, rect.height) * camera.zoom * screenScale
-            let desiredPDFBucket = PDFPageBackgroundProvider.bucket(forScreenMaxPixels: screenMaxPx)
-            let needsPDFRender = pdfMode && (
-                node.pdfContentLayer.contents == nil
-                || (refreshZoomDependentStyle && pageCardPDFBuckets[idx] != desiredPDFBucket)
-            )
             let geometryChanged = node.cardLayer.frame != rect
-            if !isNew && !geometryChanged && !refreshZoomDependentStyle && !guideImageChanged && !needsPDFRender {
+            if !isNew && !geometryChanged && !refreshZoomDependentStyle && !guideImageChanged {
                 continue
             }
 
@@ -1306,7 +1326,6 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                     roundedRect: CGRect(origin: .zero, size: rect.size),
                     cornerRadius: 4
                 ).cgPath
-                node.pdfContentLayer.frame = CGRect(origin: .zero, size: rect.size)
                 node.guideClipLayer.frame = CGRect(origin: .zero, size: rect.size)
             }
 
@@ -1322,39 +1341,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             if pdfMode {
                 node.guideClipLayer.isHidden = true
                 node.tileLayer.contents = nil
-                node.pdfContentLayer.isHidden = false
-
-                if needsPDFRender, let provider = pdfBackgroundProvider {
-                    if let cached = provider.cachedImage(pageIndex: idx, bucket: desiredPDFBucket) {
-                        node.pdfContentLayer.contents = cached
-                        pageCardPDFBuckets[idx] = desiredPDFBucket
-                    } else {
-                        if node.pdfContentLayer.contents == nil,
-                           let fallback = provider.bestCachedImage(pageIndex: idx) {
-                            node.pdfContentLayer.contents = fallback
-                        }
-                        let expectedURL = provider.url.standardizedFileURL
-                        let jobKey = "\(expectedURL.path)#\(idx)@\(desiredPDFBucket)"
-                        if !inflightPDFPageRenders.contains(jobKey) {
-                            inflightPDFPageRenders.insert(jobKey)
-                            provider.renderPageAsync(pageIndex: idx, bucket: desiredPDFBucket) { [weak self] img in
-                                guard let self else { return }
-                                self.inflightPDFPageRenders.remove(jobKey)
-                                guard self.documentURL?.standardizedFileURL == expectedURL,
-                                      let targetNode = self.pageCardNodes[idx],
-                                      let img else { return }
-                                CATransaction.begin()
-                                CATransaction.setDisableActions(true)
-                                targetNode.pdfContentLayer.contents = img
-                                CATransaction.commit()
-                                self.pageCardPDFBuckets[idx] = desiredPDFBucket
-                            }
-                        }
-                    }
-                }
             } else {
-                node.pdfContentLayer.isHidden = true
-                node.pdfContentLayer.contents = nil
                 if guide == .none {
                     node.guideClipLayer.isHidden = true
                     node.tileLayer.contents = nil
@@ -1387,12 +1374,10 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
 
         for (idx, node) in pageCardNodes where !visibleIndices.contains(idx) {
-            node.pdfContentLayer.contents = nil
             node.tileLayer.contents = nil
             node.cardLayer.removeFromSuperlayer()
             node.labelLayer.removeFromSuperlayer()
             pageCardNodes.removeValue(forKey: idx)
-            pageCardPDFBuckets.removeValue(forKey: idx)
         }
 
         CATransaction.commit()
@@ -1739,6 +1724,288 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         }
     }
 
+    // MARK: - Persistent World-Space PDF Tile Cache
+
+    private func installPDFTileLayer(_ cgImage: CGImage?, for key: WorldTileKey, scale: CGFloat) {
+        guard let cgImage else {
+            if let existing = activePDFTileLayers.removeValue(forKey: key) {
+                existing.contents = nil
+                existing.removeFromSuperlayer()
+            }
+            emptyPDFTileKeys.insert(key)
+            return
+        }
+        let tileLayer: CALayer
+        if let existing = activePDFTileLayers[key] {
+            tileLayer = existing
+        } else {
+            let created = CALayer()
+            created.anchorPoint = .zero
+            created.contentsGravity = .resize
+            created.minificationFilter = .linear
+            created.magnificationFilter = .linear
+            created.edgeAntialiasingMask = []
+            created.allowsEdgeAntialiasing = false
+            pdfActiveContainer.addSublayer(created)
+            activePDFTileLayers[key] = created
+            tileLayer = created
+        }
+        tileLayer.frame = worldTileGrid.worldRect(for: key)
+        tileLayer.contentsScale = scale
+        tileLayer.contents = cgImage
+        pdfTileAccessTick &+= 1
+        pdfTileAccessOrder[key] = pdfTileAccessTick
+    }
+
+    private func evictOffscreenPDFTiles(keeping keepKeys: Set<WorldTileKey>, forceAllOffscreen: Bool = false) {
+        let limit = forceAllOffscreen ? 0 : maxCachedPDFTiles
+        guard activePDFTileLayers.count > limit else { return }
+        let candidates = activePDFTileLayers.keys
+            .filter { !keepKeys.contains($0) }
+            .sorted { (pdfTileAccessOrder[$0] ?? 0) < (pdfTileAccessOrder[$1] ?? 0) }
+        var toRemove = activePDFTileLayers.count - limit
+        for key in candidates {
+            if toRemove <= 0 { break }
+            if let removed = activePDFTileLayers.removeValue(forKey: key) {
+                removed.contents = nil
+                removed.removeFromSuperlayer()
+            }
+            pdfTileAccessOrder.removeValue(forKey: key)
+            toRemove -= 1
+        }
+    }
+
+    private func evictOffscreenPDFTiles(keeping tuple: (visible: [WorldTileKey], all: [WorldTileKey])) {
+        evictOffscreenPDFTiles(keeping: Set(tuple.all), forceAllOffscreen: true)
+    }
+
+    private func clearPDFFallbackContainer() {
+        pendingPDFLODTransitionKeys.removeAll(keepingCapacity: true)
+        guard let sublayers = pdfFallbackContainer.sublayers, !sublayers.isEmpty else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for sub in sublayers {
+            sub.contents = nil
+            sub.removeFromSuperlayer()
+        }
+        CATransaction.commit()
+    }
+
+    private func moveActivePDFTilesToFallbackIfEmpty() {
+        guard !activePDFTileLayers.isEmpty else { return }
+        let hasFallback = !(pdfFallbackContainer.sublayers?.isEmpty ?? true)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !hasFallback {
+            for tile in activePDFTileLayers.values {
+                pdfFallbackContainer.addSublayer(tile)
+            }
+        } else {
+            for tile in activePDFTileLayers.values {
+                tile.contents = nil
+                tile.removeFromSuperlayer()
+            }
+        }
+        CATransaction.commit()
+    }
+
+    private func tileIntersectsAnyPage(_ tileWorldRect: CGRect, layout: PageLayout) -> Bool {
+        guard layout.isPaged,
+              let range = layout.visiblePageRange(inWorldY: tileWorldRect.minY...tileWorldRect.maxY) else {
+            return false
+        }
+        return range.contains { idx in
+            idx >= 0 && idx < layout.pageCount && layout.pageRect(at: idx).intersects(tileWorldRect)
+        }
+    }
+
+    private func syncVisibleWorldPDFTiles(synchronous: Bool = false) {
+        guard isPDFDocument,
+              let provider = pdfBackgroundProvider,
+              pageLayout.isPaged,
+              bounds.width > 0,
+              bounds.height > 0 else {
+            return
+        }
+        let keys = visibleAndPrefetchTileKeys(lodLevel: activePDFTileLOD)
+        let allSet = Set(keys.all)
+        guard !keys.all.isEmpty else { return }
+
+        let lod = activePDFTileLOD
+        let lodZoom = WorldTileGrid.lodZoom(forLevel: lod)
+        let scale = currentScreenScale()
+        let tilePoints = worldTileGrid.tilePoints
+        let layoutSnapshot = pageLayout
+        let expectedContentGen = pdfTileContentGeneration
+        let expectedLODGen = pdfTileLODGeneration
+
+        var syncInstalledAny = false
+        for key in keys.all {
+            if activePDFTileLayers[key] != nil {
+                pdfTileAccessTick &+= 1
+                pdfTileAccessOrder[key] = pdfTileAccessTick
+                if pendingPDFLODTransitionKeys.remove(key) != nil && pendingPDFLODTransitionKeys.isEmpty {
+                    clearPDFFallbackContainer()
+                }
+                continue
+            }
+            if emptyPDFTileKeys.contains(key) || inflightPDFTileKeys.contains(key) {
+                if pendingPDFLODTransitionKeys.remove(key) != nil && pendingPDFLODTransitionKeys.isEmpty {
+                    clearPDFFallbackContainer()
+                }
+                continue
+            }
+
+            let tileWorldRect = worldTileGrid.worldRect(for: key)
+            if !tileIntersectsAnyPage(tileWorldRect, layout: layoutSnapshot) {
+                emptyPDFTileKeys.insert(key)
+                if pendingPDFLODTransitionKeys.remove(key) != nil && pendingPDFLODTransitionKeys.isEmpty {
+                    clearPDFFallbackContainer()
+                }
+                continue
+            }
+
+            if synchronous || renderTilesSynchronously {
+                if !syncInstalledAny {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    syncInstalledAny = true
+                }
+                let img = provider.renderTileSync(
+                    tileWorldRect: tileWorldRect,
+                    pageLayout: layoutSnapshot,
+                    tilePoints: tilePoints,
+                    lodZoom: lodZoom,
+                    screenScale: scale
+                )
+                installPDFTileLayer(img, for: key, scale: scale)
+                if pendingPDFLODTransitionKeys.remove(key) != nil && pendingPDFLODTransitionKeys.isEmpty {
+                    clearPDFFallbackContainer()
+                }
+            } else {
+                inflightPDFTileKeys.insert(key)
+                provider.renderTileAsync(
+                    tileWorldRect: tileWorldRect,
+                    pageLayout: layoutSnapshot,
+                    tilePoints: tilePoints,
+                    lodZoom: lodZoom,
+                    screenScale: scale
+                ) { [weak self] img in
+                    guard let self else { return }
+                    guard self.pdfTileContentGeneration == expectedContentGen,
+                          self.pdfTileLODGeneration == expectedLODGen else {
+                        return
+                    }
+                    self.inflightPDFTileKeys.remove(key)
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.installPDFTileLayer(img, for: key, scale: scale)
+                    if self.pendingPDFLODTransitionKeys.remove(key) != nil && self.pendingPDFLODTransitionKeys.isEmpty {
+                        self.clearPDFFallbackContainer()
+                    }
+                    CATransaction.commit()
+                }
+            }
+        }
+
+        if syncInstalledAny {
+            CATransaction.commit()
+        }
+        evictOffscreenPDFTiles(keeping: allSet)
+    }
+
+    private func transitionPDFLOD(to newLOD: Int) {
+        guard newLOD != activePDFTileLOD else { return }
+        moveActivePDFTilesToFallbackIfEmpty()
+        activePDFTileLayers.removeAll(keepingCapacity: true)
+        emptyPDFTileKeys.removeAll(keepingCapacity: true)
+        inflightPDFTileKeys.removeAll(keepingCapacity: true)
+        pdfTileAccessOrder.removeAll(keepingCapacity: true)
+
+        activePDFTileLOD = newLOD
+        pdfTileLODGeneration &+= 1
+
+        let keys = visibleAndPrefetchTileKeys(lodLevel: newLOD)
+        var pending = Set<WorldTileKey>()
+        for key in keys.visible {
+            if tileIntersectsAnyPage(worldTileGrid.worldRect(for: key), layout: pageLayout) {
+                pending.insert(key)
+            }
+        }
+        pendingPDFLODTransitionKeys = pending
+        if pending.isEmpty {
+            clearPDFFallbackContainer()
+        }
+        syncVisibleWorldPDFTiles()
+    }
+
+    private func handlePDFCameraSettled() {
+        let targetLOD = WorldTileGrid.lodLevel(forZoom: camera.zoom)
+        if targetLOD != activePDFTileLOD {
+            transitionPDFLOD(to: targetLOD)
+        } else {
+            syncVisibleWorldPDFTiles()
+        }
+    }
+
+    private func invalidateAllPDFTiles(clearImmediately: Bool, synchronous: Bool = false) {
+        pdfTileContentGeneration &+= 1
+        pdfTileLODGeneration &+= 1
+        emptyPDFTileKeys.removeAll(keepingCapacity: true)
+        inflightPDFTileKeys.removeAll(keepingCapacity: true)
+        pendingPDFLODTransitionKeys.removeAll(keepingCapacity: true)
+
+        if clearImmediately || !isPDFDocument || pdfBackgroundProvider == nil {
+            clearPDFFallbackContainer()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for tile in activePDFTileLayers.values {
+                tile.contents = nil
+                tile.removeFromSuperlayer()
+            }
+            CATransaction.commit()
+            activePDFTileLayers.removeAll(keepingCapacity: true)
+            pdfTileAccessOrder.removeAll(keepingCapacity: true)
+            activePDFTileLOD = WorldTileGrid.lodLevel(forZoom: camera.zoom)
+            syncVisibleWorldPDFTiles(synchronous: synchronous)
+            return
+        }
+
+        if synchronous || renderTilesSynchronously {
+            clearPDFFallbackContainer()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for tile in activePDFTileLayers.values {
+                tile.contents = nil
+                tile.removeFromSuperlayer()
+            }
+            CATransaction.commit()
+            activePDFTileLayers.removeAll(keepingCapacity: true)
+            pdfTileAccessOrder.removeAll(keepingCapacity: true)
+            activePDFTileLOD = WorldTileGrid.lodLevel(forZoom: camera.zoom)
+            syncVisibleWorldPDFTiles(synchronous: true)
+            return
+        }
+
+        moveActivePDFTilesToFallbackIfEmpty()
+        activePDFTileLayers.removeAll(keepingCapacity: true)
+        pdfTileAccessOrder.removeAll(keepingCapacity: true)
+        activePDFTileLOD = WorldTileGrid.lodLevel(forZoom: camera.zoom)
+
+        let keys = visibleAndPrefetchTileKeys(lodLevel: activePDFTileLOD)
+        var pending = Set<WorldTileKey>()
+        for key in keys.visible {
+            if tileIntersectsAnyPage(worldTileGrid.worldRect(for: key), layout: pageLayout) {
+                pending.insert(key)
+            }
+        }
+        pendingPDFLODTransitionKeys = pending
+        if pending.isEmpty {
+            clearPDFFallbackContainer()
+        }
+        syncVisibleWorldPDFTiles(synchronous: false)
+    }
+
     private func invalidateAllInkTiles(clearImmediately: Bool, synchronous: Bool = false) {
         inkContentGeneration &+= 1
         inkLODGeneration &+= 1
@@ -1921,6 +2188,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         camera.offset.y += dy
         applyCameraTransformToGPULayers()
         applyGuidesTransformForLiveGesture()
+        syncVisibleWorldPDFTiles()
         syncVisibleWorldInkTiles()
         updateVisibleImageLayers()
         updateSelectionOverlay()
@@ -1929,7 +2197,8 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
     internal func waitForPendingTileRendersForTesting(timeout: TimeInterval = 2.0) {
         let deadline = Date().addingTimeInterval(timeout)
         inkTileRenderQueue.sync(flags: .barrier) {}
-        while !inflightInkTileKeys.isEmpty && Date() < deadline {
+        PDFPageBackgroundProvider.renderQueue.sync {}
+        while (!inflightInkTileKeys.isEmpty || !inflightPDFTileKeys.isEmpty) && Date() < deadline {
             RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
         RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
@@ -2815,6 +3084,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             mode = .pan(touch: targetTouch, lastScreen: cur)
             applyCameraTransformToGPULayers()
             applyGuidesTransformForLiveGesture()
+            syncVisibleWorldPDFTiles()
             syncVisibleWorldInkTiles()
             updateVisibleImageLayers()
             updateSelectionOverlay()
@@ -3013,6 +3283,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         clearSelectionPreview()
         updateVisibleImageLayers()
         if wasPanOrPinch {
+            handlePDFCameraSettled()
             handleInkCameraSettled()
             rerenderGuidesLayer()
             updateLiveStrokeContentsScale()
@@ -3033,6 +3304,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
             let fingersLeft = activeTouches.keys.filter { $0.type == .direct }.count
             if touches.contains(t1) || touches.contains(t2) || fingersLeft < 2 {
                 mode = .idle
+                handlePDFCameraSettled()
                 handleInkCameraSettled()
                 rerenderGuidesLayer()
                 updateLiveStrokeContentsScale()
@@ -3046,6 +3318,7 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
                 mode = .idle
                 applyCameraTransformToGPULayers()
                 applyGuidesTransformForLiveGesture()
+                syncVisibleWorldPDFTiles()
                 syncVisibleWorldInkTiles()
                 updateVisibleImageLayers()
                 updateSelectionOverlay()

@@ -317,4 +317,75 @@ final class PDFAnnotationCodecTests: XCTestCase {
         XCTAssertGreaterThan(page0Img.height, page0Img.width)
         XCTAssertNotNil(provider.cachedImage(pageIndex: 0, bucket: 1024))
     }
+
+    func testPDFPageBackgroundProviderRenderTileSyncLODAndOffPage() throws {
+        let pdfURL = tempDir.appendingPathComponent("TileProvider.pdf")
+        try makeSamplePDF(at: pdfURL)
+
+        let doc = try PDFAnnotationCodec.read(from: pdfURL)
+        let provider = PDFPageBackgroundProvider(url: pdfURL)
+        let page0 = doc.pageLayout.pageRect(for: 0)
+        let page2 = doc.pageLayout.pageRect(for: 2)
+
+        let tile1x = try XCTUnwrap(
+            provider.renderTileSync(
+                tileWorldRect: CGRect(x: page0.minX, y: page0.minY, width: 384, height: 384),
+                pageLayout: doc.pageLayout,
+                tilePoints: 384,
+                lodZoom: 1.0,
+                screenScale: 2.0
+            )
+        )
+        XCTAssertEqual(tile1x.width, 768)
+        XCTAssertEqual(tile1x.height, 768)
+
+        let tile4x = try XCTUnwrap(
+            provider.renderTileSync(
+                tileWorldRect: CGRect(x: page2.minX, y: page2.minY, width: 96, height: 96),
+                pageLayout: doc.pageLayout,
+                tilePoints: 384,
+                lodZoom: 4.0,
+                screenScale: 2.0
+            )
+        )
+        XCTAssertEqual(tile4x.width, 768)
+        XCTAssertEqual(tile4x.height, 768)
+
+        let offPage = provider.renderTileSync(
+            tileWorldRect: CGRect(x: 2500, y: 0, width: 384, height: 384),
+            pageLayout: doc.pageLayout,
+            tilePoints: 384,
+            lodZoom: 1.0,
+            screenScale: 2.0
+        )
+        XCTAssertNil(offPage)
+    }
+
+    func testInkCanvasUIViewPopulatesPDFTilesAndPreservesOnPan() throws {
+        let pdfURL = tempDir.appendingPathComponent("CanvasTiles.pdf")
+        try makeSamplePDF(at: pdfURL)
+        let doc = try PDFAnnotationCodec.read(from: pdfURL)
+
+        let canvas = InkCanvasUIView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        canvas.renderTilesSynchronously = true
+        canvas.syncFromSwiftUI(
+            documentURL: pdfURL,
+            elements: doc.elements,
+            elementsVersion: 1,
+            camera: CameraState(offset: .zero, zoom: 1.0),
+            bgColor: .white,
+            guide: .none,
+            pageLayout: doc.pageLayout,
+            tool: .pen,
+            colorHex: "#1E293B",
+            strokeSize: 3,
+            pencilOnly: false,
+            isReadMode: false,
+            selectedIDs: []
+        )
+
+        XCTAssertGreaterThan(canvas.populatedPDFTileCount, 0)
+        canvas.applyPanDeltaForTesting(dx: -40, dy: -60)
+        XCTAssertGreaterThan(canvas.populatedPDFTileCount, 0)
+    }
 }

@@ -1,10 +1,15 @@
 import SwiftUI
 
 struct SelectionBarView: View {
+    @Environment(\.colorScheme) private var colorScheme
     var palette: [String]
     var onRecolor: (String) -> Void
     var onDuplicate: () -> Void
     var onDelete: () -> Void
+
+    private var theme: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -14,25 +19,38 @@ struct SelectionBarView: View {
                 } label: {
                     Circle()
                         .fill(Color(hex: hex))
-                        .frame(width: 18, height: 18)
-                        .overlay(Circle().stroke(Color.primary.opacity(0.22), lineWidth: 1))
+                        .frame(width: 19, height: 19)
+                        .overlay(Circle().stroke(theme.ink, lineWidth: 1.5))
                 }
+                .buttonStyle(.plain)
             }
 
-            Divider().frame(height: 18)
+            Rectangle()
+                .fill(theme.softBorder)
+                .frame(width: 1.25, height: 18)
 
             Button("Duplicate", action: onDuplicate)
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.bordered)
+                .font(.system(.caption, design: .rounded).weight(.bold))
+                .buttonStyle(SoratchTactileButtonStyle(palette: theme, cornerRadius: 8, shadowOffset: 1.5, horizontalPadding: 9, verticalPadding: 5))
 
-            Button("Delete", role: .destructive, action: onDelete)
-                .font(.caption.weight(.semibold))
-                .buttonStyle(.bordered)
+            Button("Delete", action: onDelete)
+                .font(.system(.caption, design: .rounded).weight(.bold))
+                .buttonStyle(
+                    SoratchTactileButtonStyle(
+                        palette: theme,
+                        fill: theme.pdfSoft,
+                        foreground: theme.pdfAccent,
+                        borderColor: theme.pdfAccent,
+                        shadowColor: theme.pdfAccent,
+                        cornerRadius: 8,
+                        shadowOffset: 1.5,
+                        horizontalPadding: 9,
+                        verticalPadding: 5
+                    )
+                )
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+        .soratchChrome(theme, cornerRadius: 14, fill: theme.paper, borderWidth: 1.5, shadowOffset: 2.5)
     }
 }

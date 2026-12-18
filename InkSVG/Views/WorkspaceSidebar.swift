@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceSidebar: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var workspace: WorkspaceManager
     var activeURL: URL?
     var onSelectNote: (URL) -> Void
@@ -24,54 +25,66 @@ struct WorkspaceSidebar: View {
     @State private var renameDraft = ""
     @State private var deleteTarget: FileNode?
 
+    private var palette: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            // Workspace Header (VS Code / Obsidian style)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: "folder.fill.badge.gearshape")
-                        .foregroundStyle(.blue)
+            // Workspace Header
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    SoratchIcon(kind: .brandMark, size: 24)
                     Text(workspace.workspaceName)
-                        .font(.headline)
+                        .font(.system(.headline, design: .rounded).weight(.bold))
+                        .foregroundStyle(palette.ink)
                         .lineLimit(1)
                     Spacer()
                     Button(action: {
                         Task { await workspace.refreshTreeAsync() }
                     }) {
                         Image(systemName: "arrow.clockwise")
-                            .font(.subheadline)
+                            .font(.system(size: 13, weight: .bold))
+                            .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 8, shadowOffset: 1.5, horizontalPadding: 0, verticalPadding: 0))
+
                     Button(action: onClose) {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .frame(width: 28, height: 28)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 8, shadowOffset: 1.5, horizontalPadding: 0, verticalPadding: 0))
                 }
 
                 HStack(spacing: 8) {
                     Button {
                         showFolderPicker = true
                     } label: {
-                        Label("Open Folder…", systemImage: "folder.badge.plus")
-                            .font(.caption.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 6) {
+                            SoratchIcon(kind: .folderOpen, size: 16)
+                            Text("Open Folder…")
+                                .font(.system(.caption, design: .rounded).weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 9, shadowOffset: 2.0, horizontalPadding: 10, verticalPadding: 7))
 
                     if workspace.isCustomWorkspace {
                         Button("Default") {
                             expandedFolders.removeAll()
                             onResetToDefaultWorkspace()
                         }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.bordered)
+                        .font(.system(.caption, design: .rounded).weight(.bold))
+                        .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 9, shadowOffset: 2.0, horizontalPadding: 10, verticalPadding: 7))
                     }
                 }
             }
             .padding(12)
 
-            Divider()
+            Rectangle()
+                .fill(palette.softBorder)
+                .frame(height: 1.25)
 
             // Quick Actions + Search
             VStack(spacing: 8) {
@@ -104,55 +117,70 @@ struct WorkspaceSidebar: View {
                             Label("Paged — 16:9 Slide", systemImage: "rectangle.on.rectangle")
                         }
                     } label: {
-                        Label("New Note", systemImage: "square.and.pencil")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
+                        HStack(spacing: 6) {
+                            SoratchIcon(kind: .newNote, size: 18, isSelected: true)
+                            Text("New Note")
+                                .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(Color.white)
+                        .soratchChrome(palette, cornerRadius: 10, fill: palette.cobalt, borderWidth: 1.5, shadowOffset: 2.5)
                     }
-                    .buttonStyle(.borderedProminent)
 
                     Button {
                         newFolderParent = nil
                         newFolderName = ""
                         showNewFolderAlert = true
                     } label: {
-                        Image(systemName: "folder.badge.plus")
+                        SoratchIcon(kind: .folder, size: 18)
+                            .frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 10, shadowOffset: 2.0, horizontalPadding: 8, verticalPadding: 7))
 
                     Button {
                         showSVGImporter = true
                     } label: {
                         Image(systemName: "square.and.arrow.down")
+                            .font(.system(size: 14, weight: .bold))
+                            .frame(width: 24, height: 22)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SoratchTactileButtonStyle(palette: palette, cornerRadius: 10, shadowOffset: 2.0, horizontalPadding: 8, verticalPadding: 7))
                 }
 
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
+                        .foregroundStyle(palette.mutedInk)
+                        .font(.caption.weight(.bold))
                     TextField("Search notes & PDFs…", text: $searchText)
-                        .font(.subheadline)
+                        .font(.system(.subheadline, design: .rounded))
+                        .foregroundStyle(palette.ink)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(Color(.secondarySystemBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .background(palette.card)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(palette.ink, lineWidth: 1.5)
+                )
             }
             .padding(12)
 
-            Divider()
+            Rectangle()
+                .fill(palette.softBorder)
+                .frame(height: 1.25)
 
             // File Tree
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 3) {
                     let rows = visibleRows
                     if rows.isEmpty {
                         Text("No .svg or .pdf files in this folder yet.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(.system(.footnote, design: .rounded))
+                            .foregroundStyle(palette.mutedInk)
                             .padding(20)
                     } else {
                         ForEach(rows) { row in
@@ -198,9 +226,11 @@ struct WorkspaceSidebar: View {
             }
         }
         .frame(width: 295)
-        .background(.regularMaterial)
+        .background(palette.paper)
         .overlay(alignment: .trailing) {
-            Divider()
+            Rectangle()
+                .fill(palette.ink)
+                .frame(width: 1.5)
         }
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker { url in
@@ -316,6 +346,7 @@ internal struct VisibleTreeRow: Identifiable {
 }
 
 private struct TreeNodeRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let node: FileNode
     let depth: Int
     let activeURL: URL?
@@ -329,6 +360,10 @@ private struct TreeNodeRow: View {
     let onDelete: (FileNode) -> Void
     let onShareNote: (URL) -> Void
 
+    private var palette: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
+
     private var isExpanded: Bool {
         forceExpand || expandedFolders.contains(node.url)
     }
@@ -337,14 +372,13 @@ private struct TreeNodeRow: View {
         if node.isDirectory {
             HStack(spacing: 6) {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(palette.mutedInk)
                     .frame(width: 12)
-                Image(systemName: "folder.fill")
-                    .foregroundStyle(.orange)
-                    .font(.subheadline)
+                SoratchIcon(kind: isExpanded ? .folderOpen : .folder, size: 18)
                 Text(node.name)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                    .foregroundStyle(palette.ink)
                     .lineLimit(1)
                 Spacer()
                 Menu {
@@ -370,8 +404,8 @@ private struct TreeNodeRow: View {
                     }
                 } label: {
                     Image(systemName: "plus")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(palette.mutedInk)
                         .padding(4)
                 }
                 .buttonStyle(.plain)
@@ -410,30 +444,47 @@ private struct TreeNodeRow: View {
             let displayName = (node.name as NSString).deletingPathExtension
 
             HStack(spacing: 7) {
-                Image(systemName: isPDF ? "doc.fill" : "doc.richtext")
-                    .font(.subheadline)
-                    .foregroundStyle(isActive ? Color.accentColor : (isPDF ? Color.red.opacity(0.8) : Color.secondary))
+                SoratchIcon(kind: isPDF ? .pdfFile : .svgNote, size: 18)
                 Text(displayName)
-                    .font(.subheadline)
-                    .fontWeight(isActive ? .semibold : .regular)
-                    .foregroundStyle(isActive ? Color.accentColor : Color.primary)
+                    .font(.system(.subheadline, design: .rounded))
+                    .fontWeight(isActive ? .bold : .medium)
+                    .foregroundStyle(isActive ? palette.cobalt : palette.ink)
                     .lineLimit(1)
                 Spacer()
                 if isPDF {
                     Text("PDF")
-                        .font(.caption2.weight(.bold))
+                        .font(.system(.caption2, design: .rounded).weight(.bold))
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(Color.red.opacity(0.12))
-                        .foregroundStyle(Color.red.opacity(0.85))
+                        .background(palette.pdfSoft)
+                        .foregroundStyle(palette.pdfAccent)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(palette.pdfAccent.opacity(0.45), lineWidth: 1)
+                        )
                 }
             }
             .padding(.leading, CGFloat(depth * 14) + 22)
             .padding(.trailing, 8)
             .padding(.vertical, 7)
-            .background(isActive ? Color.accentColor.opacity(0.14) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background {
+                if isActive {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.cobalt)
+                            .offset(x: 2, y: 2)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(palette.card)
+                    }
+                }
+            }
+            .overlay {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(palette.ink, lineWidth: 1.5)
+                }
+            }
             .contentShape(Rectangle())
             .onTapGesture {
                 onSelectNote(node.url)

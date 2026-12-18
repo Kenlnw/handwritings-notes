@@ -136,7 +136,7 @@ final class WorkspaceManager: ObservableObject {
         }
         self.rootURL = fallback
         self.workspaceName = rootURL == nil
-            ? "On My iPad / InkSVG"
+            ? "On My iPad / Soratch"
             : (fallback.lastPathComponent.isEmpty ? "Workspace" : fallback.lastPathComponent)
 
         if autoRestore {
@@ -218,7 +218,7 @@ final class WorkspaceManager: ObservableObject {
         activeSecurityURL = nil
         userDefaults.removeObject(forKey: bookmarkKey)
         rootURL = defaultRootURL
-        workspaceName = "On My iPad / InkSVG"
+        workspaceName = "On My iPad / Soratch"
         isCustomWorkspace = false
         seedWelcomeIfEmpty()
         refreshTree()
@@ -600,7 +600,7 @@ final class WorkspaceManager: ObservableObject {
 
         let elements: [CanvasElement] = [
             shape("w-center", .rect, 360, 250, 620, 340, "#2563EB", "#EFF6FF"),
-            text("w-title", "InkSVG Mindmap", 392, 280, 24, "#1E3A8A"),
+            text("w-title", "Soratch Mindmap", 392, 280, 24, "#1E3A8A"),
 
             shape("w-arr1", .arrow, 360, 295, 225, 200, "#64748B"),
             shape("w-box1", .ellipse, 40, 150, 225, 235, "#0F766E", "#F0FDFA"),

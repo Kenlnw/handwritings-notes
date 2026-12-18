@@ -544,20 +544,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
         addConfig.image = UIImage(systemName: "plus")
         addConfig.title = "Add Page"
         addConfig.imagePadding = 6
-        addConfig.cornerStyle = .capsule
+        addConfig.cornerStyle = .medium
+        addConfig.background.cornerRadius = 12
+        addConfig.background.strokeWidth = 1.5
         addConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
-            out.font = .systemFont(ofSize: 13, weight: .semibold)
+            out.font = .systemFont(ofSize: 13, weight: .bold)
             return out
         }
         addPageButton.configuration = addConfig
         addPageButton.bounds = CGRect(x: 0, y: 0, width: 136, height: 36)
         addPageButton.center = .zero
-        addPageButton.layer.shadowColor = UIColor.black.cgColor
-        addPageButton.layer.shadowOpacity = 0.14
-        addPageButton.layer.shadowRadius = 6
-        addPageButton.layer.shadowOffset = CGSize(width: 0, height: 2)
-        addPageButton.layer.shadowPath = UIBezierPath(roundedRect: addPageButton.bounds, cornerRadius: 18).cgPath
+        addPageButton.layer.shadowOpacity = 1.0
+        addPageButton.layer.shadowRadius = 0
+        addPageButton.layer.shadowOffset = CGSize(width: 2.5, height: 2.5)
+        addPageButton.layer.shadowPath = UIBezierPath(roundedRect: addPageButton.bounds, cornerRadius: 12).cgPath
         addPageButton.addTarget(self, action: #selector(handleAddPageTap), for: .touchUpInside)
         addPageButton.isHidden = true
         addSubview(addPageButton)
@@ -576,10 +577,21 @@ final class InkCanvasUIView: UIView, UIPencilInteractionDelegate, UITextViewDele
 
     private func updateAddPageButtonAppearance() {
         guard var config = addPageButton.configuration else { return }
-        config.baseBackgroundColor = bgColor.isDark
-            ? UIColor(white: 0.18, alpha: 0.96)
-            : UIColor(white: 1.0, alpha: 0.96)
-        config.baseForegroundColor = bgColor.isDark ? .white : UIColor(red: 30/255, green: 41/255, blue: 59/255, alpha: 1)
+        let isDark = bgColor.isDark
+        let borderUIColor = isDark
+            ? UIColor(red: 241/255, green: 245/255, blue: 249/255, alpha: 1)
+            : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 1)
+        let shadowUIColor = isDark
+            ? UIColor(red: 4/255, green: 7/255, blue: 14/255, alpha: 1)
+            : UIColor(red: 15/255, green: 23/255, blue: 42/255, alpha: 1)
+
+        config.baseBackgroundColor = isDark
+            ? UIColor(red: 30/255, green: 37/255, blue: 52/255, alpha: 1)
+            : UIColor(red: 250/255, green: 250/255, blue: 247/255, alpha: 1)
+        config.baseForegroundColor = borderUIColor
+        config.background.strokeColor = borderUIColor
+        config.background.strokeWidth = 1.5
+        addPageButton.layer.shadowColor = shadowUIColor.cgColor
         addPageButton.configuration = config
     }
 

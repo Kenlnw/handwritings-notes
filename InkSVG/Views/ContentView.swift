@@ -4,7 +4,12 @@ import UIKit
 
 struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var workspace = WorkspaceManager()
+
+    private var palette: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
 
     @State private var loadState = NoteLoadState()
     @State private var document: NoteDocument = .empty
@@ -214,12 +219,19 @@ struct ContentView: View {
 
                         if let toastMessage {
                             Text(toastMessage)
-                                .font(.caption.weight(.semibold))
+                                .font(.system(.caption, design: .rounded).weight(.bold))
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(Color.primary.opacity(0.85))
-                                .foregroundStyle(Color(uiColor: .systemBackground))
-                                .clipShape(Capsule())
+                                .foregroundStyle(palette.paper)
+                                .soratchChrome(
+                                    palette,
+                                    cornerRadius: 10,
+                                    fill: palette.ink,
+                                    borderColor: palette.cobalt,
+                                    borderWidth: 1.5,
+                                    shadowColor: palette.cobalt,
+                                    shadowOffset: 2.0
+                                )
                                 .padding(.top, 6)
                                 .transition(.opacity)
                         }
@@ -343,6 +355,7 @@ struct ContentView: View {
                 zoomAroundCenter(factor: 0.8, viewport: viewport)
             } label: {
                 Image(systemName: "minus")
+                    .font(.caption.weight(.bold))
                     .frame(width: 30, height: 30)
             }
 
@@ -354,7 +367,8 @@ struct ContentView: View {
                 camera = CameraState(offset: CGPoint(x: cx - wx, y: cy - wy), zoom: 1.0)
             } label: {
                 Text("\(Int(round(camera.zoom * 100)))%")
-                    .font(.caption.weight(.semibold))
+                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .monospacedDigit()
                     .frame(minWidth: 44, minHeight: 30)
             }
 
@@ -362,10 +376,13 @@ struct ContentView: View {
                 zoomAroundCenter(factor: 1.25, viewport: viewport)
             } label: {
                 Image(systemName: "plus")
+                    .font(.caption.weight(.bold))
                     .frame(width: 30, height: 30)
             }
 
-            Divider().frame(height: 18)
+            Rectangle()
+                .fill(palette.softBorder)
+                .frame(width: 1.25, height: 18)
 
             Button {
                 if document.pageLayout.isPaged {
@@ -379,16 +396,14 @@ struct ContentView: View {
                 }
             } label: {
                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .frame(width: 30, height: 30)
             }
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(palette.ink)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+        .soratchChrome(palette, cornerRadius: 12, fill: palette.paper, borderWidth: 1.5, shadowOffset: 2.5)
     }
 
     private func pageIndicatorPill(viewport: CGSize) -> some View {
@@ -400,8 +415,9 @@ struct ContentView: View {
                 scrollToPage(max(0, current - 1), viewport: viewport)
             } label: {
                 Image(systemName: "chevron.up")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .frame(width: 28, height: 30)
+                    .opacity(current <= 0 ? 0.35 : 1)
             }
             .disabled(current <= 0)
 
@@ -410,9 +426,9 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "square.grid.2x2")
-                        .font(.caption)
+                        .font(.caption.weight(.bold))
                     Text("Page \(current + 1) / \(count)")
-                        .font(.caption.weight(.semibold))
+                        .font(.system(.caption, design: .rounded).weight(.bold))
                         .monospacedDigit()
                 }
                 .padding(.horizontal, 6)
@@ -423,17 +439,16 @@ struct ContentView: View {
                 scrollToPage(min(count - 1, current + 1), viewport: viewport)
             } label: {
                 Image(systemName: "chevron.down")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .frame(width: 28, height: 30)
+                    .opacity(current >= count - 1 ? 0.35 : 1)
             }
             .disabled(current >= count - 1)
         }
-        .foregroundStyle(.primary)
+        .foregroundStyle(palette.ink)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.10)))
+        .soratchChrome(palette, cornerRadius: 12, fill: palette.paper, borderWidth: 1.5, shadowOffset: 2.5)
     }
 
     private func currentPageIndex(viewport: CGSize) -> Int {

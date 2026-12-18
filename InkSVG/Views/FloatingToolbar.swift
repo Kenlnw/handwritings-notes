@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct FloatingToolbar: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var tool: ToolType
     @Binding var colorHex: String
     @Binding var strokeSize: CGFloat
@@ -10,6 +11,10 @@ struct FloatingToolbar: View {
     var onPasteImage: () -> Void
     var onPickPhotoLibrary: () -> Void
     var onPickImageFile: () -> Void
+
+    private var palette: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
 
     private let sizePresets: [(label: String, size: CGFloat)] = [
         ("S", 2.5),
@@ -31,16 +36,31 @@ struct FloatingToolbar: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(ToolType.allCases) { item in
+                    let isSelected = tool == item
                     Button {
                         tool = item
                     } label: {
-                        Image(systemName: item.systemImage)
-                            .font(.system(size: 16, weight: .medium))
+                        SoratchIcon(kind: .from(tool: item), size: 22, isSelected: isSelected)
                             .frame(width: 38, height: 38)
-                            .background(tool == item ? Color.accentColor : Color.clear)
-                            .foregroundStyle(tool == item ? Color.white : Color.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .background {
+                                if isSelected {
+                                    ZStack {
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(palette.ink)
+                                            .offset(x: 1.5, y: 1.5)
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .fill(palette.cobalt)
+                                    }
+                                }
+                            }
+                            .overlay {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(palette.ink, lineWidth: 1.5)
+                                }
+                            }
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(item.label)
                 }
 
@@ -56,15 +76,16 @@ struct FloatingToolbar: View {
                             Label("Choose from Files…", systemImage: "folder")
                         }
                     } label: {
-                        Image(systemName: "photo.badge.plus")
-                            .font(.system(size: 16, weight: .medium))
+                        SoratchIcon(kind: .imagePlus, size: 22)
                             .frame(width: 38, height: 38)
-                            .foregroundStyle(Color.primary)
                     }
                     .accessibilityLabel("Insert Image")
                 }
 
-                Divider().frame(height: 24).padding(.horizontal, 2)
+                Rectangle()
+                    .fill(palette.softBorder)
+                    .frame(width: 1.5, height: 22)
+                    .padding(.horizontal, 2)
 
                 ForEach(bgColor.paletteHexes, id: \.self) { hex in
                     let isSelected = colorHex.caseInsensitiveCompare(hex) == .orderedSame
@@ -76,17 +97,28 @@ struct FloatingToolbar: View {
                             .frame(width: 24, height: 24)
                             .overlay(
                                 Circle()
-                                    .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.85), lineWidth: isSelected ? 3 : 1.5)
+                                    .stroke(palette.ink, lineWidth: 1.5)
                             )
+                            .overlay {
+                                if isSelected {
+                                    Circle()
+                                        .stroke(palette.cobalt, lineWidth: 2.2)
+                                        .padding(-3)
+                                }
+                            }
                             .scaleEffect(isSelected ? 1.12 : 1.0)
                     }
+                    .buttonStyle(.plain)
                 }
 
                 ColorPicker("", selection: customColorBinding, supportsOpacity: false)
                     .labelsHidden()
                     .frame(width: 28, height: 28)
 
-                Divider().frame(height: 24).padding(.horizontal, 2)
+                Rectangle()
+                    .fill(palette.softBorder)
+                    .frame(width: 1.5, height: 22)
+                    .padding(.horizontal, 2)
 
                 ForEach(sizePresets, id: \.label) { preset in
                     let isSelected = abs(strokeSize - preset.size) < 0.6
@@ -94,24 +126,25 @@ struct FloatingToolbar: View {
                         strokeSize = preset.size
                     } label: {
                         Text(preset.label)
-                            .font(.caption.weight(.bold))
+                            .font(.system(.caption, design: .rounded).weight(.bold))
                             .frame(minWidth: 30, minHeight: 30)
-                            .background(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
-                            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isSelected ? palette.cobaltSoft : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(isSelected ? palette.cobalt : Color.clear, lineWidth: 1.5)
+                            )
+                            .foregroundStyle(isSelected ? palette.cobalt : palette.ink)
                     }
+                    .buttonStyle(.plain)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(Color.primary.opacity(0.10), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.14), radius: 14, y: 5)
+        .soratchChrome(palette, cornerRadius: 18, fill: palette.paper, borderWidth: 1.75, shadowOffset: 3.5)
         .frame(maxWidth: 810)
     }
 }

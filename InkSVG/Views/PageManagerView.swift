@@ -18,6 +18,7 @@ struct ActivityShareSheet: UIViewControllerRepresentable {
 
 struct PageManagerView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     var document: NoteDocument
     var elementsVersion: Int
@@ -33,6 +34,10 @@ struct PageManagerView: View {
     var onDeletePage: (Int) -> Void
 
     @State private var thumbnails: [Int: UIImage] = [:]
+
+    private var palette: SoratchPalette {
+        SoratchPalette(colorScheme)
+    }
 
     private let columns = [
         GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 16)
@@ -57,7 +62,7 @@ struct PageManagerView: View {
                 }
                 .padding(18)
             }
-            .background(Color(.systemGroupedBackground))
+            .background(palette.desk)
             .navigationTitle("Pages (\(pageCount))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -111,21 +116,22 @@ struct PageManagerView: View {
                 }
                 .aspectRatio(cardAspectRatio(for: idx), contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(
-                            isCurrent ? Color.accentColor : Color.primary.opacity(0.14),
-                            lineWidth: isCurrent ? 2.5 : 1
-                        )
+                .soratchChrome(
+                    palette,
+                    cornerRadius: 8,
+                    fill: document.bgColor.swiftUIColor,
+                    borderColor: isCurrent ? palette.cobalt : palette.ink,
+                    borderWidth: isCurrent ? 2.2 : 1.5,
+                    shadowColor: isCurrent ? palette.cobalt : palette.shadow,
+                    shadowOffset: 3.0
                 )
-                .shadow(color: Color.black.opacity(0.10), radius: 5, y: 2)
             }
             .buttonStyle(.plain)
 
             HStack(spacing: 6) {
                 Text("Page \(idx + 1)")
-                    .font(.caption.weight(isCurrent ? .bold : .medium))
-                    .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
+                    .font(.system(.caption, design: .rounded).weight(isCurrent ? .bold : .semibold))
+                    .foregroundStyle(isCurrent ? palette.cobalt : palette.ink)
 
                 Spacer()
 

@@ -7,8 +7,8 @@ struct SoratchPalette {
     let desk: Color
     let ink: Color
     let mutedInk: Color
-    let cobalt: Color
-    let cobaltSoft: Color
+    let accent: Color
+    let accentSoft: Color
     let softFill: Color
     let softBorder: Color
     let shadow: Color
@@ -23,28 +23,28 @@ struct SoratchPalette {
             desk = Color(hex: "#0F141E")
             ink = Color(hex: "#F1F5F9")
             mutedInk = Color(hex: "#94A3B8")
-            cobalt = Color(hex: "#3B82F6")
-            cobaltSoft = Color(hex: "#1E3A8A")
+            accent = Color(hex: "#5FA88F")
+            accentSoft = Color(hex: "#1B3B31")
             softFill = Color(hex: "#263044")
             softBorder = Color(hex: "#334155")
             shadow = Color(hex: "#04070E")
             pdfAccent = Color(hex: "#F87171")
             pdfSoft = Color(hex: "#451A1A")
-            highlighterWash = Color(hex: "#60A5FA")
+            highlighterWash = Color(hex: "#8FD1BC")
         } else {
             paper = Color(hex: "#FAFAF7")
             card = Color(hex: "#FFFFFF")
             desk = Color(hex: "#F2EFE6")
             ink = Color(hex: "#0F172A")
             mutedInk = Color(hex: "#475569")
-            cobalt = Color(hex: "#2563EB")
-            cobaltSoft = Color(hex: "#DBEAFE")
+            accent = Color(hex: "#3E7C67")
+            accentSoft = Color(hex: "#E2F1EB")
             softFill = Color(hex: "#EFECE3")
             softBorder = Color(hex: "#D8D4C8")
             shadow = Color(hex: "#0F172A")
             pdfAccent = Color(hex: "#DC2626")
             pdfSoft = Color(hex: "#FEE2E2")
-            highlighterWash = Color(hex: "#93C5FD")
+            highlighterWash = Color(hex: "#9CD0BD")
         }
     }
 }

@@ -125,7 +125,7 @@ struct WorkspaceSidebar: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
                         .foregroundStyle(Color.white)
-                        .soratchChrome(palette, cornerRadius: 10, fill: palette.cobalt, borderWidth: 1.5, shadowOffset: 2.5)
+                        .soratchChrome(palette, cornerRadius: 10, fill: palette.accent, borderWidth: 1.5, shadowOffset: 2.5)
                     }
 
                     Button {
@@ -448,7 +448,7 @@ private struct TreeNodeRow: View {
                 Text(displayName)
                     .font(.system(.subheadline, design: .rounded))
                     .fontWeight(isActive ? .bold : .medium)
-                    .foregroundStyle(isActive ? palette.cobalt : palette.ink)
+                    .foregroundStyle(isActive ? palette.accent : palette.ink)
                     .lineLimit(1)
                 Spacer()
                 if isPDF {
@@ -472,7 +472,7 @@ private struct TreeNodeRow: View {
                 if isActive {
                     ZStack {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.cobalt)
+                            .fill(palette.accent)
                             .offset(x: 2, y: 2)
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .fill(palette.card)

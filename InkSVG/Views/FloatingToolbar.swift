@@ -40,8 +40,8 @@ struct FloatingToolbar: View {
                     Button {
                         tool = item
                     } label: {
-                        SoratchIcon(kind: .from(tool: item), size: 22, isSelected: isSelected)
-                            .frame(width: 38, height: 38)
+                        SoratchIcon(kind: .from(tool: item), size: 28, isSelected: isSelected)
+                            .frame(width: 42, height: 42)
                             .background {
                                 if isSelected {
                                     ZStack {
@@ -49,7 +49,7 @@ struct FloatingToolbar: View {
                                             .fill(palette.ink)
                                             .offset(x: 1.5, y: 1.5)
                                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .fill(palette.cobalt)
+                                            .fill(palette.accent)
                                     }
                                 }
                             }
@@ -76,8 +76,8 @@ struct FloatingToolbar: View {
                             Label("Choose from Files…", systemImage: "folder")
                         }
                     } label: {
-                        SoratchIcon(kind: .imagePlus, size: 22)
-                            .frame(width: 38, height: 38)
+                        SoratchIcon(kind: .imagePlus, size: 28)
+                            .frame(width: 42, height: 42)
                     }
                     .accessibilityLabel("Insert Image")
                 }
@@ -102,7 +102,7 @@ struct FloatingToolbar: View {
                             .overlay {
                                 if isSelected {
                                     Circle()
-                                        .stroke(palette.cobalt, lineWidth: 2.2)
+                                        .stroke(palette.accent, lineWidth: 2.2)
                                         .padding(-3)
                                 }
                             }
@@ -130,13 +130,13 @@ struct FloatingToolbar: View {
                             .frame(minWidth: 30, minHeight: 30)
                             .background(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .fill(isSelected ? palette.cobaltSoft : Color.clear)
+                                    .fill(isSelected ? palette.accentSoft : Color.clear)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                    .stroke(isSelected ? palette.cobalt : Color.clear, lineWidth: 1.5)
+                                    .stroke(isSelected ? palette.accent : Color.clear, lineWidth: 1.5)
                             )
-                            .foregroundStyle(isSelected ? palette.cobalt : palette.ink)
+                            .foregroundStyle(isSelected ? palette.accent : palette.ink)
                     }
                     .buttonStyle(.plain)
                 }
@@ -145,6 +145,6 @@ struct FloatingToolbar: View {
             .padding(.vertical, 8)
         }
         .soratchChrome(palette, cornerRadius: 18, fill: palette.paper, borderWidth: 1.75, shadowOffset: 3.5)
-        .frame(maxWidth: 810)
+        .frame(maxWidth: 880)
     }
 }

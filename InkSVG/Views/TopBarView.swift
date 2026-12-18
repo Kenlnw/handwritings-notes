@@ -108,7 +108,7 @@ struct TopBarView: View {
                     .soratchChrome(
                         palette,
                         cornerRadius: 12,
-                        fill: isReadMode ? palette.cobalt : palette.paper,
+                        fill: isReadMode ? palette.accent : palette.paper,
                         borderWidth: 1.5,
                         shadowOffset: 2.5
                     )
@@ -125,14 +125,14 @@ struct TopBarView: View {
                         }
                         .padding(.horizontal, 12)
                         .frame(height: 40)
-                        .foregroundStyle(pencilOnly ? palette.cobalt : palette.ink)
+                        .foregroundStyle(pencilOnly ? palette.accent : palette.ink)
                         .soratchChrome(
                             palette,
                             cornerRadius: 12,
-                            fill: pencilOnly ? palette.cobaltSoft : palette.paper,
-                            borderColor: pencilOnly ? palette.cobalt : palette.ink,
+                            fill: pencilOnly ? palette.accentSoft : palette.paper,
+                            borderColor: pencilOnly ? palette.accent : palette.ink,
                             borderWidth: 1.5,
-                            shadowColor: pencilOnly ? palette.cobalt : palette.shadow,
+                            shadowColor: pencilOnly ? palette.accent : palette.shadow,
                             shadowOffset: 2.5
                         )
                     }
@@ -168,12 +168,12 @@ struct TopBarView: View {
                                         .font(.system(.caption, design: .rounded).weight(!pageLayout.isPaged ? .bold : .medium))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
-                                        .background(!pageLayout.isPaged ? palette.cobaltSoft : palette.card)
-                                        .foregroundStyle(!pageLayout.isPaged ? palette.cobalt : palette.ink)
+                                        .background(!pageLayout.isPaged ? palette.accentSoft : palette.card)
+                                        .foregroundStyle(!pageLayout.isPaged ? palette.accent : palette.ink)
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8)
-                                                .stroke(!pageLayout.isPaged ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                .stroke(!pageLayout.isPaged ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                         )
                                 }
 
@@ -191,12 +191,12 @@ struct TopBarView: View {
                                         .font(.system(.caption, design: .rounded).weight(pageLayout.isPaged ? .bold : .medium))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 7)
-                                        .background(pageLayout.isPaged ? palette.cobaltSoft : palette.card)
-                                        .foregroundStyle(pageLayout.isPaged ? palette.cobalt : palette.ink)
+                                        .background(pageLayout.isPaged ? palette.accentSoft : palette.card)
+                                        .foregroundStyle(pageLayout.isPaged ? palette.accent : palette.ink)
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8)
-                                                .stroke(pageLayout.isPaged ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                .stroke(pageLayout.isPaged ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                         )
                                 }
                             }
@@ -217,12 +217,12 @@ struct TopBarView: View {
                                                 .font(.system(.caption, design: .rounded).weight(selected ? .bold : .medium))
                                                 .frame(maxWidth: .infinity)
                                                 .padding(.vertical, 6)
-                                                .background(selected ? palette.cobaltSoft : palette.card)
-                                                .foregroundStyle(selected ? palette.cobalt : palette.ink)
+                                                .background(selected ? palette.accentSoft : palette.card)
+                                                .foregroundStyle(selected ? palette.accent : palette.ink)
                                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 8)
-                                                        .stroke(selected ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                        .stroke(selected ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                                 )
                                         }
                                     }
@@ -243,12 +243,12 @@ struct TopBarView: View {
                                                 .font(.system(.caption, design: .rounded).weight(selected ? .bold : .medium))
                                                 .frame(maxWidth: .infinity)
                                                 .padding(.vertical, 6)
-                                                .background(selected ? palette.cobaltSoft : palette.card)
-                                                .foregroundStyle(selected ? palette.cobalt : palette.ink)
+                                                .background(selected ? palette.accentSoft : palette.card)
+                                                .foregroundStyle(selected ? palette.accent : palette.ink)
                                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 .overlay(
                                                     RoundedRectangle(cornerRadius: 8)
-                                                        .stroke(selected ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                        .stroke(selected ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                                 )
                                         }
                                     }
@@ -284,14 +284,14 @@ struct TopBarView: View {
                                             Spacer()
                                         }
                                         .padding(8)
-                                        .background(isSelected ? palette.cobaltSoft : palette.card)
+                                        .background(isSelected ? palette.accentSoft : palette.card)
                                         .clipShape(RoundedRectangle(cornerRadius: 8))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 8)
-                                                .stroke(isSelected ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                .stroke(isSelected ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                         )
                                     }
-                                    .foregroundStyle(isSelected ? palette.cobalt : palette.ink)
+                                    .foregroundStyle(isSelected ? palette.accent : palette.ink)
                                 }
                             }
 
@@ -310,12 +310,12 @@ struct TopBarView: View {
                                             .font(.system(.caption, design: .rounded).weight(isSelected ? .bold : .medium))
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 7)
-                                            .background(isSelected ? palette.cobaltSoft : palette.card)
-                                            .foregroundStyle(isSelected ? palette.cobalt : palette.ink)
+                                            .background(isSelected ? palette.accentSoft : palette.card)
+                                            .foregroundStyle(isSelected ? palette.accent : palette.ink)
                                             .clipShape(RoundedRectangle(cornerRadius: 8))
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 8)
-                                                    .stroke(isSelected ? palette.cobalt : palette.softBorder, lineWidth: 1.25)
+                                                    .stroke(isSelected ? palette.accent : palette.softBorder, lineWidth: 1.25)
                                             )
                                     }
                                 }

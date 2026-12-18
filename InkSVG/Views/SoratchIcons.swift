@@ -45,10 +45,10 @@ struct SoratchIcon: View {
     var body: some View {
         let palette = SoratchPalette(colorScheme)
         let stroke = isSelected ? Color.white : palette.ink
-        let face = isSelected ? palette.cobalt : palette.card
+        let face = isSelected ? palette.accent : palette.card
         let shadowPlane = isSelected ? Color(hex: "#0F172A").opacity(0.45) : palette.ink
-        let accent = accentOverride ?? (isSelected ? Color(hex: "#93C5FD") : palette.cobalt)
-        let wash = isSelected ? Color(hex: "#93C5FD").opacity(0.85) : palette.highlighterWash
+        let accent = accentOverride ?? (isSelected ? palette.highlighterWash : palette.accent)
+        let wash = isSelected ? palette.highlighterWash.opacity(0.85) : palette.highlighterWash
 
         Canvas { ctx, canvasSize in
             ctx.scaleBy(x: canvasSize.width / 24.0, y: canvasSize.height / 24.0)
@@ -60,7 +60,7 @@ struct SoratchIcon: View {
             case .pen:
                 drawPen(ctx: &ctx, stroke: stroke, face: face, shadow: shadowPlane, accent: accent, round: roundStyle)
             case .highlighter:
-                drawHighlighter(ctx: &ctx, stroke: stroke, face: face, shadow: shadowPlane, accent: accent, wash: wash, round: roundStyle)
+                drawHighlighter(ctx: &ctx, stroke: stroke, face: face, shadow: shadowPlane, accent: accent, round: roundStyle)
             case .eraser:
                 drawEraser(ctx: &ctx, stroke: stroke, face: face, shadow: shadowPlane, accent: accent, round: roundStyle)
             case .lasso:
@@ -104,49 +104,47 @@ struct SoratchIcon: View {
         accent: Color,
         round: StrokeStyle
     ) {
-        var wave = Path()
-        wave.move(to: CGPoint(x: 3.5, y: 20.0))
-        wave.addQuadCurve(to: CGPoint(x: 8.5, y: 20.0), control: CGPoint(x: 6.0, y: 18.0))
-        wave.addQuadCurve(to: CGPoint(x: 13.5, y: 20.0), control: CGPoint(x: 11.0, y: 22.0))
-        ctx.stroke(wave, with: .color(accent), style: round)
-
         ctx.drawLayer { layer in
-            layer.translateBy(x: 10.5, y: 18.5)
-            layer.rotate(by: .degrees(32))
+            layer.translateBy(x: 4.4, y: 19.8)
+            layer.rotate(by: .degrees(42))
 
+            // Slender 2.5D dark side plane
             var side = Path()
-            side.move(to: CGPoint(x: 1.5, y: -4.2))
-            side.addLine(to: CGPoint(x: 1.5, y: -14.8))
-            side.addLine(to: CGPoint(x: 3.8, y: -14.0))
-            side.addLine(to: CGPoint(x: 3.8, y: -3.2))
-            side.addLine(to: CGPoint(x: 0.0, y: 0.5))
+            side.move(to: CGPoint(x: 2.0, y: -5.5))
+            side.addLine(to: CGPoint(x: 2.0, y: -19.6))
+            side.addLine(to: CGPoint(x: 3.6, y: -18.8))
+            side.addLine(to: CGPoint(x: 3.6, y: -4.4))
+            side.addLine(to: CGPoint(x: 0.0, y: 0.0))
             side.closeSubpath()
             layer.fill(side, with: .color(shadow))
             layer.stroke(side, with: .color(stroke), style: round)
 
-            let body = Path(CGRect(x: -2.4, y: -15.0, width: 3.9, height: 10.8))
+            // Rounded cap in muted sage accent
+            var cap = Path()
+            cap.addRoundedRect(in: CGRect(x: -2.4, y: -20.4, width: 4.4, height: 3.4), cornerSize: CGSize(width: 1.2, height: 1.2))
+            layer.fill(cap, with: .color(accent))
+            layer.stroke(cap, with: .color(stroke), style: round)
+
+            // Slender body
+            let body = Path(CGRect(x: -2.4, y: -17.2, width: 4.4, height: 11.7))
             layer.fill(body, with: .color(face))
             layer.stroke(body, with: .color(stroke), style: round)
 
-            var band = Path()
-            band.move(to: CGPoint(x: -2.4, y: -12.3))
-            band.addLine(to: CGPoint(x: 1.5, y: -12.3))
-            layer.stroke(band, with: .color(stroke), style: round)
-
+            // Tapered cone + sharp nib
             var cone = Path()
-            cone.move(to: CGPoint(x: -2.4, y: -4.2))
-            cone.addLine(to: CGPoint(x: 1.5, y: -4.2))
-            cone.addLine(to: CGPoint(x: -0.2, y: 0.4))
+            cone.move(to: CGPoint(x: -2.4, y: -5.5))
+            cone.addLine(to: CGPoint(x: 2.0, y: -5.5))
+            cone.addLine(to: CGPoint(x: -0.1, y: 0.0))
             cone.closeSubpath()
             layer.fill(cone, with: .color(face))
             layer.stroke(cone, with: .color(stroke), style: round)
 
-            var tip = Path()
-            tip.move(to: CGPoint(x: -1.1, y: -1.7))
-            tip.addLine(to: CGPoint(x: 0.7, y: -1.7))
-            tip.addLine(to: CGPoint(x: -0.2, y: 0.4))
-            tip.closeSubpath()
-            layer.fill(tip, with: .color(stroke))
+            var nib = Path()
+            nib.move(to: CGPoint(x: -1.1, y: -2.3))
+            nib.addLine(to: CGPoint(x: 0.9, y: -2.3))
+            nib.addLine(to: CGPoint(x: -0.1, y: 0.0))
+            nib.closeSubpath()
+            layer.fill(nib, with: .color(stroke))
         }
     }
 
@@ -156,40 +154,40 @@ struct SoratchIcon: View {
         face: Color,
         shadow: Color,
         accent: Color,
-        wash: Color,
         round: StrokeStyle
     ) {
-        var mark = Path()
-        mark.move(to: CGPoint(x: 3.5, y: 19.6))
-        mark.addLine(to: CGPoint(x: 12.2, y: 19.6))
-        ctx.stroke(mark, with: .color(wash), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
-
         ctx.drawLayer { layer in
-            layer.translateBy(x: 13.0, y: 17.5)
-            layer.rotate(by: .degrees(30))
+            layer.translateBy(x: 5.0, y: 19.5)
+            layer.rotate(by: .degrees(40))
 
+            // Bold 2.5D dark side plane
             var side = Path()
-            side.move(to: CGPoint(x: 2.2, y: -3.5))
-            side.addLine(to: CGPoint(x: 2.2, y: -14.2))
-            side.addLine(to: CGPoint(x: 4.4, y: -13.2))
-            side.addLine(to: CGPoint(x: 4.4, y: -2.4))
-            side.addLine(to: CGPoint(x: 1.4, y: 0.2))
+            side.move(to: CGPoint(x: 3.0, y: -7.0))
+            side.addLine(to: CGPoint(x: 3.0, y: -18.5))
+            side.addLine(to: CGPoint(x: 5.0, y: -17.4))
+            side.addLine(to: CGPoint(x: 5.0, y: -5.6))
+            side.addLine(to: CGPoint(x: 2.2, y: -4.2))
             side.closeSubpath()
             layer.fill(side, with: .color(shadow))
             layer.stroke(side, with: .color(stroke), style: round)
 
-            let body = Path(CGRect(x: -3.0, y: -14.2, width: 5.2, height: 10.7))
+            // Wide rectangular marker body
+            var body = Path()
+            body.addRoundedRect(in: CGRect(x: -4.0, y: -18.5, width: 7.0, height: 11.5), cornerSize: CGSize(width: 1.0, height: 1.0))
             layer.fill(body, with: .color(face))
             layer.stroke(body, with: .color(stroke), style: round)
 
-            let collar = Path(CGRect(x: -3.0, y: -6.4, width: 5.2, height: 1.8))
+            // Dark stepped collar
+            let collar = Path(CGRect(x: -2.8, y: -7.0, width: 5.0, height: 2.8))
             layer.fill(collar, with: .color(stroke))
+            layer.stroke(collar, with: .color(stroke), style: round)
 
+            // Wide angled chisel tip
             var tip = Path()
-            tip.move(to: CGPoint(x: -1.8, y: -3.5))
-            tip.addLine(to: CGPoint(x: 1.6, y: -3.5))
-            tip.addLine(to: CGPoint(x: 1.0, y: 0.4))
-            tip.addLine(to: CGPoint(x: -1.8, y: -0.7))
+            tip.move(to: CGPoint(x: -2.0, y: -4.2))
+            tip.addLine(to: CGPoint(x: 1.8, y: -4.2))
+            tip.addLine(to: CGPoint(x: 1.4, y: 0.4))
+            tip.addLine(to: CGPoint(x: -2.0, y: -1.2))
             tip.closeSubpath()
             layer.fill(tip, with: .color(accent))
             layer.stroke(tip, with: .color(stroke), style: round)
@@ -205,25 +203,27 @@ struct SoratchIcon: View {
         round: StrokeStyle
     ) {
         ctx.drawLayer { layer in
-            layer.translateBy(x: 11.5, y: 11.5)
-            layer.rotate(by: .degrees(-24))
+            layer.translateBy(x: 11.8, y: 12.2)
+            layer.rotate(by: .degrees(-28))
 
+            // Hard 2.5D shadow block
             var blockShadow = Path()
-            blockShadow.addRoundedRect(in: CGRect(x: -6.2, y: -2.4, width: 14.2, height: 7.2), cornerSize: CGSize(width: 1.6, height: 1.6))
+            blockShadow.addRoundedRect(in: CGRect(x: -6.4, y: -3.0, width: 15.6, height: 9.4), cornerSize: CGSize(width: 2.0, height: 2.0))
             layer.fill(blockShadow, with: .color(shadow))
 
-            let topRect = CGRect(x: -7.5, y: -4.0, width: 14.2, height: 7.2)
+            // Big chunky block eraser
+            let topRect = CGRect(x: -8.0, y: -4.8, width: 15.6, height: 9.4)
             var topPath = Path()
-            topPath.addRoundedRect(in: topRect, cornerSize: CGSize(width: 1.6, height: 1.6))
+            topPath.addRoundedRect(in: topRect, cornerSize: CGSize(width: 2.0, height: 2.0))
             layer.fill(topPath, with: .color(face))
 
             var sleeve = Path()
-            sleeve.addRoundedRect(in: CGRect(x: -1.2, y: -4.0, width: 7.9, height: 7.2), cornerSize: CGSize(width: 1.4, height: 1.4))
+            sleeve.addRoundedRect(in: CGRect(x: -1.0, y: -4.8, width: 8.6, height: 9.4), cornerSize: CGSize(width: 1.6, height: 1.6))
             layer.fill(sleeve, with: .color(accent))
 
             var divider = Path()
-            divider.move(to: CGPoint(x: -1.2, y: -4.0))
-            divider.addLine(to: CGPoint(x: -1.2, y: 3.2))
+            divider.move(to: CGPoint(x: -1.0, y: -4.8))
+            divider.addLine(to: CGPoint(x: -1.0, y: 4.6))
             layer.stroke(divider, with: .color(stroke), style: round)
             layer.stroke(topPath, with: .color(stroke), style: round)
         }

@@ -227,9 +227,9 @@ struct ContentView: View {
                                     palette,
                                     cornerRadius: 10,
                                     fill: palette.ink,
-                                    borderColor: palette.cobalt,
+                                    borderColor: palette.accent,
                                     borderWidth: 1.5,
-                                    shadowColor: palette.cobalt,
+                                    shadowColor: palette.accent,
                                     shadowOffset: 2.0
                                 )
                                 .padding(.top, 6)
@@ -268,6 +268,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .tint(palette.accent)
             .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
             .onChange(of: selectedPhotoItem) { _, item in
                 guard let item else { return }

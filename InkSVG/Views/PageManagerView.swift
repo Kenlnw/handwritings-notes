@@ -86,6 +86,7 @@ struct PageManagerView: View {
                 await regenerateThumbnails()
             }
         }
+        .tint(palette.accent)
         .presentationDetents([.medium, .large])
     }
 
@@ -120,9 +121,9 @@ struct PageManagerView: View {
                     palette,
                     cornerRadius: 8,
                     fill: document.bgColor.swiftUIColor,
-                    borderColor: isCurrent ? palette.cobalt : palette.ink,
+                    borderColor: isCurrent ? palette.accent : palette.ink,
                     borderWidth: isCurrent ? 2.2 : 1.5,
-                    shadowColor: isCurrent ? palette.cobalt : palette.shadow,
+                    shadowColor: isCurrent ? palette.accent : palette.shadow,
                     shadowOffset: 3.0
                 )
             }
@@ -131,7 +132,7 @@ struct PageManagerView: View {
             HStack(spacing: 6) {
                 Text("Page \(idx + 1)")
                     .font(.system(.caption, design: .rounded).weight(isCurrent ? .bold : .semibold))
-                    .foregroundStyle(isCurrent ? palette.cobalt : palette.ink)
+                    .foregroundStyle(isCurrent ? palette.accent : palette.ink)
 
                 Spacer()
 
